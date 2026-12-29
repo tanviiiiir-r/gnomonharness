@@ -22,7 +22,7 @@ python3 -m venv "$work/bootstrap"
 UV="$work/bootstrap/bin/uv"
 "$UV" venv --python 3.12 "$work/venv"
 "$UV" pip sync --python "$work/venv/bin/python" --only-binary=:all: --require-hashes "$here/requirements.locked.txt"
-"$UV" build --offline --wheel --out-dir "$work/wheel" "$work/harbor"
+"$UV" build --offline --python "$work/venv/bin/python" --wheel --out-dir "$work/wheel" "$work/harbor"
 "$UV" pip install --offline --no-deps --python "$work/venv/bin/python" "$work/wheel/harbor-0.30.0-py3-none-any.whl"
 "$work/venv/bin/python" --version > evidence/python-version.txt
 "$work/venv/bin/harbor" --version > evidence/harbor-version.txt
