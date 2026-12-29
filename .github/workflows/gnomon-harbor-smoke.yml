@@ -1,0 +1,34 @@
+name: Gnomon Harbor 4954 isolated smoke
+on:
+  push:
+    branches: ['harbor-e2e-validation']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gnomon-harbor-4954-public-runner
+  cancel-in-progress: false
+jobs:
+  harbor-trials:
+    if: github.ref == 'refs/heads/harbor-e2e-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout only approved test branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Run real controlled Harbor trials, then optional verified CPU model trial
+        env:
+          HARBOR_TELEMETRY: off
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: bash gnomon-harbor-ci/run.sh
+      - name: Upload metadata-only proof (never raw trial logs)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: harbor-4954-smoke-evidence
+          path: gnomon-harbor-ci/evidence/
+          if-no-files-found: warn
+          retention-days: 7

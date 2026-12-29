@@ -1,0 +1,11 @@
+// Independent structural SHA-256 chain validation. Does not claim attestation.
+import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
+const dir=process.argv[2];const H=x=>crypto.createHash('sha256').update(x).digest('hex');
+const canon=x=>x===null||typeof x!=='object'?JSON.stringify(x):Array.isArray(x)?'['+x.map(canon).join(',')+']':'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canon(x[k])).join(',')+'}';
+const paths=fs.existsSync(dir)?fs.readdirSync(dir).filter(x=>x.endsWith('.jsonl')).sort():[];const out=[];
+for(const f of paths){const p=path.join(dir,f),raw=fs.readFileSync(p);let rs=[],prev=null,err=null,last=-Infinity;
+try{rs=raw.toString('utf8').trim().split(/\r?\n/).map(x=>JSON.parse(x));if(rs[0]?.kind!=='session_start')throw Error('missing-start');
+for(let i=0;i<rs.length;i++){const {hash,...rest}=rs[i],t=Date.parse(rest.ts);if(rest.seq!==i||rest.prev!==prev||H(canon(rest))!==hash)throw Error('invalid-hash-sequence');if(!Number.isFinite(t)||t<last)throw Error('invalid-timestamp');if(i!==rs.length-1&&rest.kind==='session_end')throw Error('premature-seal');last=t;prev=hash;}}catch(e){err=e.message.startsWith('invalid-')||e.message==='missing-start'||e.message==='premature-seal'?e.message:'malformed-record';}
+const models=rs.filter(r=>r.kind==='model_call'),tools=rs.filter(r=>r.kind==='tool_call'),turns=rs.filter(r=>r.kind==='turn');const usage={};for(const k of ['prompt_tokens','completion_tokens','cached_tokens']){const a=models.map(x=>x[k]).filter(x=>Number.isSafeInteger(x)&&x>=0);usage[k]={known:a.length,missing:models.length-a.length,sum:a.length?a.reduce((a,b)=>a+b,0):null};}
+out.push({physical_stem:path.basename(f,'.jsonl'),raw_sha256:H(raw),structural_chain_ok:err===null,terminal_closed:err===null&&rs.at(-1)?.kind==='session_end',chain_error:err,head:prev,rows:rs.length,model_calls:models.length,tools:tools.length,tool_ids:tools.map(r=>'call_'+r.seq),usage,build:rs[0]?.harness??null,terminal:turns.length?{bucket:turns.at(-1).bucket??null,code:turns.at(-1).code??null,tokens_in:turns.at(-1).tokens_in??null,tokens_out:turns.at(-1).tokens_out??null,stop_reason:turns.at(-1).stop_reason??null}:null});}
+console.log(JSON.stringify(out,null,2));

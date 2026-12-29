@@ -1,0 +1,11 @@
+ARG SCRIPTED_IMAGE
+FROM ${SCRIPTED_IMAGE}
+COPY llama.tar.gz /tmp/llama.tar.gz
+COPY model.gguf /opt/model.gguf
+COPY start-real.sh tool-probe.py /opt/
+RUN mkdir /opt/llama && tar -xzf /tmp/llama.tar.gz -C /opt/llama && rm /tmp/llama.tar.gz && \
+  bin=$(find /opt/llama -type f -name llama-server -print -quit) && test -n "$bin" && \
+  printf '%s\n' "$bin" > /opt/llama-server.path && chmod 755 /opt/start-real.sh && \
+  chmod 444 /opt/model.gguf
+ENTRYPOINT ["/opt/start-real.sh"]
+CMD ["sleep","infinity"]

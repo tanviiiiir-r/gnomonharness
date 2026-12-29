@@ -1,0 +1,21 @@
+ARG NODE_IMAGE
+ARG BASE_IMAGE
+FROM ${NODE_IMAGE} AS nodebin
+FROM ${BASE_IMAGE}
+COPY --from=nodebin /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodebin /usr/local/lib/node_modules/ /usr/local/lib/node_modules/
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+  apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    bash curl ca-certificates git python3 libgomp1 && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/gnomon
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && \
+  ln -s /opt/gnomon/node_modules/.bin/gnomon /usr/local/bin/gnomon && \
+  gnomon --version | grep -E '^gnomon/0\.6\.23([+ ]|$)'
+COPY fixture-server.py /opt/fixture-server.py
+COPY start-scripted.sh /opt/start-scripted.sh
+RUN chmod 755 /opt/start-scripted.sh && useradd --create-home --shell /bin/bash agent && \
+    mkdir -p /app && printf '%s\n' 'red' 'blue' > /app/input.txt && chown -R agent:agent /app
+WORKDIR /app
+ENTRYPOINT ["/opt/start-scripted.sh"]
+CMD ["sleep","infinity"]
