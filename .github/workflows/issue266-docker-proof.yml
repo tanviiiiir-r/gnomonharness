@@ -1,0 +1,129 @@
+name: Issue 266 isolated Docker proof
+on:
+  push:
+    branches: ['issue266-docker-validation']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASE_SHA: 4f44f5f92b96550e26bdb64b3e257e33d3bce5b4
+      V1_PATCH_SHA256: 32b0d52685fc8004c5a99213aa802b670b828b85a2752a5cb2b2e3249dd2c6d5
+      # Docker Official Image, immutable manifest index from Docker Hub:
+      # https://hub.docker.com/layers/library/node/22-bookworm-slim/images/sha256-e122c80b4d46c8869db1e531432d9c376b0c103dfba43070b1fa4cd4408b7663
+      GNOMON_SCOPE_PROOF_IMAGE: node@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+    steps:
+      - name: Checkout trusted validation branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # upstream CI v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # upstream CI v6.1.0
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # upstream CI v7.1.0
+        with:
+          node-version: '22'
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # upstream CI
+        with:
+          toolchain: "1.94"
+      - name: Prepare disposable worktrees and evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/issue266-output" "$RUNNER_TEMP/issue266-variants"
+          proof="$GITHUB_WORKSPACE/validation/issue266"
+          out="$RUNNER_TEMP/issue266-output"
+          vars="$RUNNER_TEMP/issue266-variants"
+          test -f "$proof/docker-scope-proof.mjs"
+          test -f "$proof/docker-scope-isolation-fixture.mjs"
+          test -f "$proof/v1.patch"
+          printf '%s  %s\n' "$V1_PATCH_SHA256" "$proof/v1.patch" | sha256sum -c -
+          test "$(git rev-parse "$BASE_SHA^{commit}")" = "$BASE_SHA"
+          git worktree add --detach "$vars/baseline" "$BASE_SHA"
+          git worktree add --detach "$vars/v1" "$BASE_SHA"
+          git -C "$vars/v1" apply --check "$proof/v1.patch"
+          git -C "$vars/v1" apply "$proof/v1.patch"
+          {
+            printf 'upstream baseline: %s\n' "$BASE_SHA"
+            printf 'v1 patch sha256: %s\n' "$V1_PATCH_SHA256"
+            printf 'candidate commit: %s\n' "$(git rev-parse HEAD)"
+            printf 'candidate tree: %s\n' "$(git rev-parse HEAD^{tree})"
+            printf 'container declared image: %s\n' "$GNOMON_SCOPE_PROOF_IMAGE"
+            printf 'CI runner kernel: %s\n' "$(uname -r)"
+            printf 'Node version: %s\n' "$(node --version)"
+            printf 'Runner UID/GID: %s/%s\n' "$(id -u)" "$(id -g)"
+            sha256sum "$proof/docker-scope-proof.mjs" "$proof/docker-scope-isolation-fixture.mjs" "$proof/v1.patch"
+          } > "$out/input-provenance.txt"
+          ( cd "$proof/docker-corpus" && sha256sum * ) > "$out/corpus-sha256.txt"
+      - name: Preload pinned image in trusted runner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/issue266-output"
+          test "$(id -u)" != 0
+          test "$(id -g)" != 0
+          test "$(docker context show)" = 'default'
+          test -S /var/run/docker.sock
+          test "$(stat -c '%u' /var/run/docker.sock)" = 0
+          [[ "$GNOMON_SCOPE_PROOF_IMAGE" =~ ^node@sha256:[a-f0-9]{64}$ ]]
+          docker version --format '{{json .Server}}' > "$out/docker-engine.json"
+          docker pull --platform linux/amd64 "$GNOMON_SCOPE_PROOF_IMAGE" | tee "$out/image-pull.log"
+          docker image inspect "$GNOMON_SCOPE_PROOF_IMAGE" --format '{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"volumes":{{json .Config.Volumes}}}' > "$out/image-identity.json"
+          node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1])); const d=process.env.GNOMON_SCOPE_PROOF_IMAGE.split("@")[1]; if(!x.repoDigests.some(y=>y.endsWith("@"+d)) || x.volumes && Object.keys(x.volumes).length) process.exit(1)' "$out/image-identity.json"
+          # Fail instead of silently weakening recursive ro mounts. No privileged runner or container.
+          docker run --rm --pull never --network none --read-only --ipc none --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" --entrypoint /bin/sh "$GNOMON_SCOPE_PROOF_IMAGE" -c 'node --version && npm --version && command -v mkfifo' | tee "$out/image-runtime.log"
+      - name: Build all exact variants with locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(pnpm --version)" = "9.0.0"
+          # Rust version is also pinned by the repository's rust-toolchain.toml.
+          vars="$RUNNER_TEMP/issue266-variants"
+          out="$RUNNER_TEMP/issue266-output"
+          for variant in baseline v1 v2; do
+            if [[ "$variant" == v2 ]]; then dir="$GITHUB_WORKSPACE"; else dir="$vars/$variant"; fi
+            (
+              cd "$dir"
+              pnpm install --frozen-lockfile
+              cargo build --release --workspace --bins --locked
+              pnpm -r run build
+            ) 2>&1 | tee "$out/build-$variant.log"
+          done
+      - name: Run public-corpus fixture and host controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/validation/issue266"
+          vars="$RUNNER_TEMP/issue266-variants"
+          out="$RUNNER_TEMP/issue266-output"
+          node "$proof/docker-scope-proof.mjs" --fixture | tee "$out/public-corpus.jsonl"
+          node "$proof/docker-scope-proof.mjs" --host "$vars/baseline" "$vars/v1" "$GITHUB_WORKSPACE" | tee "$out/host-comparison.jsonl"
+      - name: Real isolated Docker comparison (no inference download or API calls)
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/validation/issue266"
+          vars="$RUNNER_TEMP/issue266-variants"
+          out="$RUNNER_TEMP/issue266-output"
+          node "$proof/docker-scope-proof.mjs" --docker "$vars/baseline" "$vars/v1" "$GITHUB_WORKSPACE" 2>&1 | tee "$out/docker-comparison.jsonl"
+      - name: Checksum evidence even when a gate fails
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/issue266-output"
+          mkdir -p "$out"
+          (cd "$out"; find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum) > "$out/SHA256SUMS"
+      - name: Retain synthetic metadata and logs (no raw repo or credentials)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # upstream CI v7.0.2
+        with:
+          name: issue266-scoped-docker-proof
+          path: ${{ runner.temp }}/issue266-output/
+          if-no-files-found: error
+          retention-days: 7

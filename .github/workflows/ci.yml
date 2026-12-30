@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, issue266-docker-validation]
   pull_request:
     branches: [master]
 

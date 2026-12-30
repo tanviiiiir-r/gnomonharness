@@ -1,0 +1,1707 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1215495..9a864aa 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -26,6 +26,8 @@
+ 
+ ## [Unreleased]
+ 
++- Add opt-in per-task `--write-allow` scope and matching independent check: mandatory non-widening path ceiling, immutable audit provenance, and explicit refusal of unsupported writers.
++
+ ## [0.6.24] — 2026-12-30
+ 
+ Deterministic T0 log-extractor upgrade, cross-protocol escalation handover, session audit seal hardening, RFC 3161 DER leading-zero nonce normalization, authenticated session release, GBS v0.3 live-audited community benchmark suites, and 365° multi-machine verification & site updates (PRs #428–#431).
+diff --git a/README.md b/README.md
+index 50054e2..14ecf2f 100644
+--- a/README.md
++++ b/README.md
+@@ -126,8 +126,8 @@ does not. Behaviour is readable because something is holding still.
+   <img src="docs/img/gnomon-sundial.jpg" alt="A sundial: the gnomon is the fixed blade whose shadow marks the hour" width="440">
+ </p>
+ 
+-> **Status: working, pre-1.0.** 5739 TypeScript tests (4620 core, 1093 cli, 18
+-> natives, 8 tui) and 123 Rust tests — **5862 total**, verified against the
++> **Status: working, pre-1.0.** 5815 TypeScript tests (4677 core, 1112 cli, 18
++> natives, 8 tui) and 123 Rust tests — **5938 total**, verified against the
+ > test runners on every `.gnomon/ci.sh` run. CI runs the full TypeScript suite
+ > on **Linux, macOS and Windows**, and Rust tests plus `clippy` on Linux
+ > ([.github/workflows/ci.yml](.github/workflows/ci.yml)). Interfaces may still
+@@ -1893,6 +1893,19 @@ installers nobody can enumerate ahead of time — but it means a role holding
+ `bash` is bounded by its deny-list, which is an intent filter, not by this
+ setting. Containment of `bash` is [`exec = "docker"`](#exec--where-bash-actually-runs).
+ 
++### Task-scoped writes
++
++A factory can run the same role against different work items without editing
++the surface: `gnomon task "Build the reports feature" --write-allow 'src/reports/**' --write-allow 'tests/reports/**'`.
++Every pattern must be provably within the role scope. The additional ceiling
++is mandatory, is carried through delegated work and is recorded as
++`write_allow_run`, while the surface hash is unchanged. Use the same flags
++with `gnomon check --base <rev>` to judge a change independently.
++Scoped shell execution is deliberately limited to recognized read-only
++commands and literal redirections, and unsupported writers or coordinators
++are refused. This is tool-level governance, not a replacement for OS
++isolation. See [CONTRACTS §6](docs/CONTRACTS.md).
++
+ ### `task_allow` — why `tools` alone is not enough either
+ 
+ A sub-turn started by `task` runs with the **target** role's tools, not the
+@@ -3630,7 +3643,7 @@ target; never the text) when the surface keeps a trail. Contract:
+ | `gnomon migrate [--check]` | Bring an existing `.gnomon/` up to the current shipped defaults. `--check` reports without writing and exits 1 if anything is pending. |
+ | `gnomon prompt [--continue \| --resume <id>] [--trust]` | Interactive loop. An untrusted surface that grants more than the defaults is shown and asked about first. |
+ | `gnomon acp [--role <name>] [--profile <name>]` | Serve the Agent Client Protocol on stdio for an editor (Zed, JetBrains). Same surface, roles, approvals and audit as `prompt`. See [In your editor](#in-your-editor--gnomon-acp). |
+-| `gnomon task "<what to do>" [--role <name>] [--yes] [--json] [--trust] [--trust-exec-downgrade] [--deadline <seconds\|ISO time>]` | One task, no terminal. Exit code carries the bucket. An untrusted surface that grants more than the defaults runs clamped to them. `--deadline` (or `GNOMON_DEADLINE`) gives the run a wall clock and stops it with `stop_reason` `deadline` (exit 2) before it; `--trust-exec-downgrade` lets a role leave the container it ran in for this run. Both since v0.5.0. |
++| `gnomon task "<what to do>" [--role <name>] [--write-allow <glob>] [--yes] [--json] [--trust] [--trust-exec-downgrade] [--deadline <seconds\|ISO time>]` | One task, no terminal. Exit code carries the bucket. An untrusted surface that grants more than the defaults runs clamped to them. `--deadline` (or `GNOMON_DEADLINE`) gives the run a wall clock and stops it with `stop_reason` `deadline` (exit 2) before it; `--trust-exec-downgrade` lets a role leave the container it ran in for this run. Both since v0.5.0. |
+ | `gnomon trust [list\|grant\|revoke]` | Whether this machine trusts what this project's `.gnomon/` grants beyond the defaults. See [Workspace trust](#workspace-trust). |
+ | `gnomon proposals [list\|show ID\|accept ID\|reject ID [--note N]] [--json]` | The one path by which `.gnomon/` changes itself: inert, typed proposals (a skill, a memory entry, an edit to an allowed surface file) in the gitignored `.gnomon-proposals/`. A person reads the diff and accepts (the surface hash moves, from the next session; refused if the surface moved since) or rejects. Never decided from inside an agent session. See [CONTRACTS §58](docs/CONTRACTS.md). |
+ | `gnomon improve [--dry-run] [--run] [--k N] [--budget-usd X] [--role R] [--schedule nightly\|weekly] [--json]` | Governed self-improvement: mines the audit trails for what keeps recurring, drafts and lints proposals, probes each against the current surface on `.gnomon/trials/`, composes the ones that helped, and writes them as proposals. A dry run by default; never writes `.gnomon/` except through acceptance by a person or by a policy the surface declares (`[improve] auto_accept`). See [CONTRACTS §59](docs/CONTRACTS.md). |
+diff --git a/conformance/audit_record_schema.json b/conformance/audit_record_schema.json
+index 522ecf0..89f26c5 100644
+--- a/conformance/audit_record_schema.json
++++ b/conformance/audit_record_schema.json
+@@ -28,6 +28,7 @@
+         "cwd": {"type": ["string"], "class": "identifier"}
+       },
+       "optional": {
++        "write_allow_run": {"type": ["array"], "class": "identifier", "note": "normalized run-local write globs; absent when the role alone governs"},
+         "mode": {"type": ["string"], "class": "metadata"},
+         "role": {"type": ["string"], "class": "metadata"},
+         "roles": {"type": ["array"], "class": "metadata"},
+@@ -131,6 +132,7 @@
+         "duration_ms": {"type": ["integer"], "class": "metadata"}
+       },
+       "optional": {
++        "write_allow_run_denied": {"type": ["boolean"], "class": "metadata", "note": "present and true only when the run-local write ceiling refused this call"},
+         "exempt": {"type": ["string"], "class": "metadata"},
+         "worktree_changed": {"type": ["boolean", "null"], "class": "metadata"},
+         "edit_tier": {"type": ["string"], "class": "metadata"},
+@@ -231,6 +233,7 @@
+         "base_given": {"type": ["string"], "class": "identifier"},
+         "head_given": {"type": ["string"], "class": "identifier"},
+         "role_source": {"type": ["string"], "class": "metadata"},
++        "write_allow_run": {"type": ["array"], "class": "identifier", "note": "normalized caller-supplied run scope judged against the base role and changed paths"},
+         "agent": {"type": ["string"], "class": "metadata"},
+         "setup": {"type": ["object"], "class": "content", "note": "the declared setup's result; may carry an output tail"}
+       }
+diff --git a/conformance/check_verdict.json b/conformance/check_verdict.json
+index e9e7863..a0e4a7f 100644
+--- a/conformance/check_verdict.json
++++ b/conformance/check_verdict.json
+@@ -22,7 +22,7 @@
+   "statuses": ["pass", "fail", "skipped", "error"],
+   "verdict_keys": {
+     "required": ["schema", "base", "head", "role", "surface_hash", "checks", "exit"],
+-    "optional": ["audit", "error", "recovered", "rules_rev", "exec", "warnings", "policy_lint"]
++    "optional": ["audit", "error", "recovered", "rules_rev", "exec", "warnings", "policy_lint", "write_allow_run"]
+   },
+   "entry_keys": {
+     "required": ["id", "status"],
+diff --git a/docs/CONTRACTS.md b/docs/CONTRACTS.md
+index e45426b..caed2e7 100644
+--- a/docs/CONTRACTS.md
++++ b/docs/CONTRACTS.md
+@@ -604,6 +604,51 @@ floor), `warnings` (strings), `policy_lint` (see below; present only when
+ there are findings). Each check: `id`, `status`; optionally `findings`,
+ `reason`, `inspected`.
+ 
++**Per-run write scope** (optional). Supply the same repeated, quoted
++`--write-allow <glob>` arguments to `task` and `check --base <rev>`. Check
++does not infer the invocation's scope from the change or its author. With an
++explicit scope, the verdict and chained `check` record include
++`write_allow_run` (the normalized list). A request not provably within the
++base role is a usage error (exit 10). The existing `write_allow` check judges
++actual changed paths against both boundaries, including both sides of a
++rename; a role-permitted path outside the invocation returns exit 2 with
++`rule: "write_allow_run"`. With no flag the prior verdict is unchanged.
++
++A scoped `task` treats the operator's list as a structural ceiling, not a
++governance-level suggestion. It accepts a union of 1–64 bounded, portable
++repository-relative glob patterns, normalized by byte-order sorting and
++deduplication. A literal path, equal known pattern, or provable descendant of a
++literal subtree can be admitted; unsupported or unprovable containment is an
++error, including when a union might have been sufficient. It checks both
++lexical and resolved file paths against the current role and the run, refusing
++ambiguous aliases, symlink components and multiply-linked files. It does not
++grant tools or change the surface. The same scope is inherited by delegated
++turns and chain stages (incompatible roles refuse rather than widening it).
++The normalized list is present as `write_allow_run` in the task record,
++live/interrupted record and `session_start` audit record; an optional boolean
++`write_allow_run_denied: true` identifies an actual task-scope denial on a
++`tool_call`. Both fields are absent without a run scope.
++
++Scoped task shell support is deliberately conservative: one literal invocation
++of `true`, `pwd`, `cat`, `grep`, `head`, `tail`, `wc` or `ls` with supported
++short options, or a single simple literal `echo` redirection, is supported;
++other shell commands (including arbitrary scripts, background jobs and
++unrecognized setup/verification commands) refuse rather than claiming their
++effects are limited to the requested paths. Use native write/edit for source
++changes. Independent `check` judges Git-visible changes before running the
++base-declared verification as an independent checker, not as the scoped agent.
++It does not attest ignored files or final filesystem state after a verifier
++with side effects. Audit export verifies record integrity and preserves scope;
++it does not independently replay tool authorization or OS effects.
++External/MCP tools (including configured servers that could run at startup)
++and unsupported task coordinators (graphs or multiple attempts) are refused.
++The requested scope must be admitted by both the original and effective role.
++A scoped CLI task refuses if trust clamping changes any role's write allowlist,
++because a delegated role may be selected later. This is a governed tool-level ceiling,
++not OS-level per-file isolation or protection against simultaneous hostile
++filesystem changes. The surface hash remains the same for different run
++scopes on the same surface; the audit binds separately to the invocation.
++
+ **Policy lint** (since 0.6.7; schema `gnomon.policy_lint/1`). `gnomon check`
+ also lints the rules of the surface in `--dir`: `policy_lint` is
+ `{schema, count, by_kind, findings}`, and each finding is `{kind, where, rule,
+diff --git a/packages/gnomon-cli/catalog/audit_record_schema.json b/packages/gnomon-cli/catalog/audit_record_schema.json
+index 522ecf0..89f26c5 100644
+--- a/packages/gnomon-cli/catalog/audit_record_schema.json
++++ b/packages/gnomon-cli/catalog/audit_record_schema.json
+@@ -28,6 +28,7 @@
+         "cwd": {"type": ["string"], "class": "identifier"}
+       },
+       "optional": {
++        "write_allow_run": {"type": ["array"], "class": "identifier", "note": "normalized run-local write globs; absent when the role alone governs"},
+         "mode": {"type": ["string"], "class": "metadata"},
+         "role": {"type": ["string"], "class": "metadata"},
+         "roles": {"type": ["array"], "class": "metadata"},
+@@ -131,6 +132,7 @@
+         "duration_ms": {"type": ["integer"], "class": "metadata"}
+       },
+       "optional": {
++        "write_allow_run_denied": {"type": ["boolean"], "class": "metadata", "note": "present and true only when the run-local write ceiling refused this call"},
+         "exempt": {"type": ["string"], "class": "metadata"},
+         "worktree_changed": {"type": ["boolean", "null"], "class": "metadata"},
+         "edit_tier": {"type": ["string"], "class": "metadata"},
+@@ -231,6 +233,7 @@
+         "base_given": {"type": ["string"], "class": "identifier"},
+         "head_given": {"type": ["string"], "class": "identifier"},
+         "role_source": {"type": ["string"], "class": "metadata"},
++        "write_allow_run": {"type": ["array"], "class": "identifier", "note": "normalized caller-supplied run scope judged against the base role and changed paths"},
+         "agent": {"type": ["string"], "class": "metadata"},
+         "setup": {"type": ["object"], "class": "content", "note": "the declared setup's result; may carry an output tail"}
+       }
+diff --git a/packages/gnomon-cli/src/check.test.ts b/packages/gnomon-cli/src/check.test.ts
+index 41296c2..20387d8 100644
+--- a/packages/gnomon-cli/src/check.test.ts
++++ b/packages/gnomon-cli/src/check.test.ts
+@@ -25,6 +25,27 @@ describe("gnomon check — arguments", () => {
+     expect(a.json).toBe(true);
+   });
+ 
++  it.each(["task", "check"])("preserves repeated scope arguments on %s and does not change ordinary flag semantics", (command) => {
++    const a = parseArgs([command, "--role", "old", "--write-allow", "src/a/**", "--write-allow=src/b/**", "--role", "new"]);
++    expect(a.writeAllowRun).toEqual(["src/a/**", "src/b/**"]);
++    expect(a.role).toBe("new");
++    expect(parseArgs([command])).not.toHaveProperty("writeAllowRun");
++  });
++
++  it.each([
++    ["--write-allow", "--json", "--write-allow", "src/**"],
++    ["--write-allow="], ["--write-allow", "   "],
++    ["--from", "--write-allow", "src/**"],
++    ["--write-allow", "src/**", "--scorecard"],
++    ["--write-allow", "src/**", "--hook", "stop"],
++    ["--write-allow", "src/**", "--policy-lint"],
++  ])("returns a usage refusal instead of dropping a scope: %s", async (...argv) => {
++    const a = parseArgs(["check", ...argv, "--json"]);
++    const lines: string[] = [];
++    expect(await cmdCheck(a, (s) => lines.push(s))).toBe(10);
++    expect(JSON.parse(lines.join("\n"))).toMatchObject({ checks: [], error: expect.stringContaining("--write-allow") });
++  });
++
+   it("no --base is exit 10 with a JSON refusal, not a usage exit 1", async () => {
+     const lines: string[] = [];
+     const code = await cmdCheck({ json: true, flags: {} }, (s) => lines.push(s));
+@@ -103,6 +124,55 @@ describe("gnomon check — through the real binary", () => {
+     live = v;
+   });
+ 
++  it("CLI passes every scope to the git-backed judge, not just the final flag", () => {
++    const r = spawnSync(process.execPath, ["--import", "tsx", CLI, "check", "--base", "HEAD", "--role", "implement",
++      "--write-allow", "src/a.txt", "--write-allow", "src/b.txt", "--json", "--dir", repo], { encoding: "utf8", timeout: 60_000 });
++    expect(r.status).toBe(2);
++    expect(JSON.parse(r.stdout)).toMatchObject({ write_allow_run: ["src/a.txt", "src/b.txt"] });
++  });
++
++  it.each([["--graph", "unused.toml"], ["--attempts", "2"]])("refuses scoped task %s before dispatch", (flag, value) => {
++    const r = spawnSync(process.execPath, ["--import", "tsx", CLI, "task", "do something", "--write-allow",
++      "src/a.txt", flag, value], { encoding: "utf8", timeout: 60_000 });
++    expect(r.status).toBe(10);
++    expect(r.stderr).toMatch(/--write-allow is not supported/);
++  });
++
++  it.each([
++    ["prompt", "--write-allow", "src/**"],
++    ["run", "--write-allow=src/**"],
++    ["--write-allow", "src/**"],
++    ["-p", "--write-allow", "src/**"],
++    ["task", "do something", "--resume", "--write-allow", "src/**"],
++    ["task", "do something", "-p", "--write-allow", "src/**"],
++  ])("rejects scope on an unsupported invocation: %s", (...argv) => {
++    const r = spawnSync(process.execPath, ["--import", "tsx", CLI, ...argv], { encoding: "utf8", timeout: 60_000 });
++    expect(r.status).toBe(10);
++    expect(r.stderr).toMatch(/--write-allow is supported only/);
++  });
++
++  it("refuses a scope outside declared permissions before trust clamping could replace them", () => {
++    const root = mkdtempSync(join(tmpdir(), "gnomon-scope-declared-"));
++    try {
++      const g = join(root, ".gnomon");
++      mkdirSync(g);
++      writeFileSync(join(g, "config.toml"), '[routing]\nmode = "manual"\ndefault = "coordinator"\n[endpoints.local]\nurl = "http://127.0.0.1:9/v1/chat/completions"\nkind = "openai"\n');
++      writeFileSync(join(g, "roles.toml"), '[roles.coordinator]\nmodel = "m"\nendpoint = "local"\ntools = ["write"]\nwrite_allow = ["src/**"]\n');
++      writeFileSync(join(g, "tools.toml"), '[[tools]]\nname = "write"\nenabled = true\n');
++      const testEnv = { ...process.env, GNOMON_MODEL_URL: "http://127.0.0.1:9/v1/chat/completions", GNOMON_NO_UPDATE_CHECK: "1" };
++      delete testEnv.GNOMON_TRUST;
++      writeFileSync(join(g, "policy.toml"), '[approval]\ngate = "on_write"\n');
++      const r = spawnSync(process.execPath, ["--import", "tsx", CLI, "task", "do not run", "--role", "coordinator", "--write-allow", "docs/**", "--json", "--deadline", "3", "--dir", root], { env: testEnv, encoding: "utf8", timeout: 15_000 });
++      expect(r.status).toBe(10);
++      expect(JSON.parse(r.stdout).output).toMatch(/cannot prove.*docs.*role/);
++      expect(existsSync(join(root, ".gnomon-audit"))).toBe(false);
++      const clamped = spawnSync(process.execPath, ["--import", "tsx", CLI, "task", "do not run", "--role", "coordinator", "--write-allow", "src/a.txt", "--json", "--deadline", "3", "--dir", root], { env: testEnv, encoding: "utf8", timeout: 15_000 });
++      expect(clamped.status).toBe(10);
++      expect(JSON.parse(clamped.stdout).output).toMatch(/trust clamping changed a declared role write_allow/);
++      expect(existsSync(join(root, ".gnomon-audit"))).toBe(false);
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  });
++
+   // `check` is the command CI runs, and its piped verdict carried raw escape
+   // codes into the log. The surface here says nothing about [ui], so colour is
+   // on by default; a pipe is what has to turn it off. Found 2026-11-01 (#69).
+diff --git a/packages/gnomon-cli/src/check.ts b/packages/gnomon-cli/src/check.ts
+index a52125a..9bc8df5 100644
+--- a/packages/gnomon-cli/src/check.ts
++++ b/packages/gnomon-cli/src/check.ts
+@@ -33,6 +33,7 @@ import {
+ 
+ export interface CheckCliArgs {
+   dir?: string;
++  writeAllowRun?: readonly string[];
+   role?: string;
+   json?: boolean;
+   flags: Record<string, string>;
+@@ -41,7 +42,7 @@ export interface CheckCliArgs {
+ export const CHECK_USAGE =
+   "Usage: gnomon check --base <rev> [--head <rev>] [--role <role> | --agent <name>]\n" +
+   "                    [--transcript <file> --format <format>] [--session <id>] [--require-guard]\n" +
+-  "                    [--strict-policy] [--json] [--dir <path>]\n" +
++  "                    [--write-allow <glob>]... [--strict-policy] [--json] [--dir <path>]\n" +
+   `                    <format>: ${TRANSCRIPT_FORMATS.join(" | ")}\n` +
+   "       gnomon check --scorecard [--session <id>] [--transcript <claude-code.jsonl>] [--require-guard] [--json] [--dir <path>]\n" +
+   "       gnomon check --policy-lint [--strict-policy] [--json] [--dir <path>]\n" +
+@@ -70,6 +71,17 @@ export async function cmdCheck(
+   out: (s: string) => void = console.log,
+   stdin: () => string = () => readFileSync(0, "utf-8")
+ ): Promise<number> {
++  if (args.writeAllowRun !== undefined) {
++    const unsupported = args.flags["install-hook"] !== undefined || args.flags.hook !== undefined ||
++      args.flags.scorecard === "true" || (args.flags["policy-lint"] === "true" && !flagOf(args, "base"));
++    const error = !args.writeAllowRun.length || args.writeAllowRun.some((p) => !p.trim())
++      ? "--write-allow needs a nonempty repository-relative glob on every occurrence"
++      : unsupported ? "--write-allow applies only to a change judged by check --base" : undefined;
++    if (error) {
++      emit(refusal(error), args, out);
++      return 10;
++    }
++  }
+   const install = flagOf(args, "install-hook") ?? (args.flags["install-hook"] === "true" ? "" : undefined);
+   if (install !== undefined) return installHook(install, out);
+   const hook = flagOf(args, "hook");
+@@ -100,6 +112,7 @@ export async function cmdCheck(
+   const verdict = await runCheck({
+     dir: args.dir,
+     explicitDir: Boolean(args.dir),
++    ...(args.writeAllowRun !== undefined ? { writeAllowRun: args.writeAllowRun } : {}),
+     base,
+     head: flagOf(args, "head"),
+     role: args.role,
+@@ -445,7 +458,10 @@ function summary(c: CheckEntry): string {
+       }
+       return `${c.inspected ?? 0} path(s), all inside`;
+     case "fail":
+-      if (c.id === "write_allow") return `${n} path(s) outside write_allow (${c.findings?.[0]?.listed ?? ""})`;
++      if (c.id === "write_allow") {
++        if (c.findings?.some((f) => f.rule === "write_allow_run")) return `${n} path(s) outside role or per-run write scope`;
++        return `${n} path(s) outside write_allow (${c.findings?.[0]?.listed ?? ""})`;
++      }
+       if (c.id === "surface") return `the change edits the surface — an agent may not edit its own rules`;
+       if (c.id === "verify") return `${c.findings?.[0]?.command ?? ""} — exit ${c.findings?.[0]?.exit ?? "?"}`;
+       if (c.id === "must_fail_first") return `${n} test(s) pass against base sources — they pin nothing`;
+diff --git a/packages/gnomon-cli/src/index.ts b/packages/gnomon-cli/src/index.ts
+index 6e33006..f3dfa0a 100644
+--- a/packages/gnomon-cli/src/index.ts
++++ b/packages/gnomon-cli/src/index.ts
+@@ -51,6 +51,7 @@ import {
+   evalExit,
+   EVAL_SCHEMA,
+   runTask,
++  validateTaskWriteScope,
+   parseDeadline,
+   unstartedTaskRecord,
+   taskExitCode,
+@@ -194,6 +195,8 @@ interface CliArgs {
+   /** init: store .gnomon/ and .gnomon-* state out-of-tree (zero repo edits) */
+   external?: boolean;
+   from?: string;
++  /** Per-invocation path patterns. Repeat occurrences are a union, never last-wins. */
++  writeAllowRun?: string[];
+   role?: string;
+   yes?: boolean;
+   json?: boolean;
+@@ -284,6 +287,14 @@ export function parseArgs(args: string[]): CliArgs {
+       // Bare: `audit verify --sealed [trail...]` fails (exit 1) when any
+       // verified trail lacks a `session_end` seal (tail truncation / crash).
+       result.flags.sealed = "true";
++    } else if (arg === "--write-allow" || arg.startsWith("--write-allow=")) {
++      // Preserve an empty occurrence for the command to reject, including
++      // when a later occurrence is valid. Never turn a bare flag into "true".
++      const inline = arg.startsWith("--write-allow=");
++      const next = args[i + 1];
++      const value = inline ? arg.slice("--write-allow=".length)
++        : next !== undefined && !next.startsWith("-") ? args[++i]! : "";
++      (result.writeAllowRun ??= []).push(value);
+     } else if (arg === "--task-file") {
+       // Always takes the next argument: `-` (stdin) is its value here, where
+       // the generic branch below would read it as another option.
+@@ -312,6 +323,12 @@ export function parseArgs(args: string[]): CliArgs {
+     i++;
+   }
+ 
++  // Legacy value options (e.g. --from) consume even an option-looking
++  // next token. If one swallowed a run-scope flag, refuse at dispatch;
++  // never accidentally turn an expressly scoped invocation into a normal one.
++  const requested = args.filter((a) => a === "--write-allow" || a.startsWith("--write-allow=")).length;
++  if (requested > (result.writeAllowRun?.length ?? 0)) (result.writeAllowRun ??= []).push("");
++
+   return result;
+ }
+ 
+@@ -2003,6 +2020,14 @@ async function cmdTaskGraph(args: CliArgs, text: string): Promise<void> {
+ }
+ 
+ async function cmdTask(args: CliArgs): Promise<void> {
++  if (args.writeAllowRun?.some((pattern) => !pattern.trim())) {
++    console.error("gnomon task: --write-allow needs a nonempty repository-relative glob on every occurrence");
++    process.exit(10);
++  }
++  if (args.writeAllowRun !== undefined && args.flags["graph"] !== undefined) {
++    console.error("gnomon task: --write-allow is not supported with --graph; no task was started");
++    process.exit(10);
++  }
+   let text = [args.subcommand, ...args.positional].filter(Boolean).join(" ").trim();
+   // `--graph <file>`: a task graph whose every node has its own external
+   // check, run in clones and merged in dependency order (graph_run.ts,
+@@ -2068,6 +2093,10 @@ async function cmdTask(args: CliArgs): Promise<void> {
+       process.exit(10);
+     }
+     if (k > 1) {
++      if (args.writeAllowRun !== undefined) {
++        console.error("gnomon task: --write-allow is not supported with multiple attempts; no task was started");
++        process.exit(10);
++      }
+       let result: AttemptsReport;
+       try {
+         const base = loadConfig(args.dir, args.flags["profile"]);
+@@ -2122,14 +2151,28 @@ async function cmdTask(args: CliArgs): Promise<void> {
+     }
+   });
+   try {
+-    const settled = settleTrustHeadless(
+-      loadConfig(args.dir, args.flags['profile']),
+-      trustOptions(args)
+-    );
++    const declared = loadConfig(args.dir, args.flags['profile']);
++    // Trust clamping may replace role globs with scaffold defaults. The
++    // operator's request has to be admitted by the original role as well
++    // as the effective role that runTask validates after clamping.
++    const writeAllowRun = validateTaskWriteScope(declared, text, {
++      role: args.role, writeAllowRun: args.writeAllowRun,
++    });
++    // A delegate may be selected later, after the initial role was checked.
++    // In v1 refuse a clamp that rewrites ANY role's declared write ceiling,
++    // rather than risk a dynamic child gaining a different scope.
++    const ceilings = (c: typeof declared) => JSON.stringify(Object.keys(c.roles).sort().map((name) =>
++      [name, [...new Set((c.roles[name]?.write_allow ?? []).filter((p) => p.trim()))].sort()]));
++    const originalCeilings = writeAllowRun === undefined ? undefined : ceilings(declared);
++    const settled = settleTrustHeadless(declared, trustOptions(args));
++    if (originalCeilings !== undefined && ceilings(settled.config) !== originalCeilings) {
++      throw new Error("--write-allow: trust clamping changed a declared role write_allow; scoped tasks require stable role ceilings");
++    }
+     pinSessionAnchor(settled.config);
+     requireVerify = verifyExitRequested(settled.config, requireVerify);
+     record = await runTask(settled.config, text, {
+       role: args.role,
++      ...(writeAllowRun !== undefined ? { writeAllowRun } : {}),
+       yes: args.yes,
+       ...(args.flags["require-verify"] === "true" ? { requireVerify: true } : {}),
+       verbose: !args.json,
+@@ -3605,12 +3648,15 @@ Commands:
+     skill_trial audit record. Exit 0 meets the declared thresholds, 2 does
+     not, 10 no answer. Never accepts anything.
+ 
+-  task "<what to do>" [--role <name>] [--yes] [--json] [--trust] [--dir <path>]
++  task "<what to do>" [--role <name>] [--write-allow <glob>] [--yes] [--json] [--trust] [--dir <path>]
+        [--deadline <seconds|ISO time>] [--attempts <k> [--apply]]
+   task --graph <file> [--yes] [--apply] [--json] [--role <name>] [--dir <path>]
+   task --task-file <path|-> [...the same options]
+     Run one task without a terminal and print the result. --json emits a
+     record whose only run-to-run differences are under "volatile".
++    --write-allow narrows writes for this run, not the role. Repeat it for
++    multiple paths; quote globs so the shell does not expand them. A scope
++    not provably within the role is refused. Not for graphs or multiple attempts.
+     --task-file reads the task text from a file, or from stdin with "-",
+     so a wrapper need not put it on a command line, where a model's
+     \`pkill -f <a word from the task>\` would match the wrapper's shell.
+@@ -3730,11 +3776,12 @@ Commands:
+     inspect status, unpack extension bundles, or run the loopback-isolated
+     stdio MCP server that binds one user-shared Tab Group to .gnomon/.
+ 
+-  check --base <rev> [--head <rev>] [--role <role> | --agent <name>] [--json]
++  check --base <rev> [--head <rev>] [--role <role> | --agent <name>] [--write-allow <glob>] [--json]
+     Judge a change another harness made (Claude Code, opencode, a CI
+     branch) by this surface's rules, as they stood at <rev>: every changed
+     path inside the role's write_allow, .gnomon/ not edited, [verify] passes
+     on head, a new test fails on the old sources (test_must_fail_first).
++    Repeat --write-allow to judge actual changed paths against a narrower scope.
+     --head defaults to the working tree. The role is --role, else
+     [check.roles] in policy.toml maps --agent to one; never guessed. The
+     verdict is appended to the hash-chained audit trail; --json carries
+@@ -4026,6 +4073,11 @@ async function main(): Promise<void> {
+   // (proc_title.ts).
+   setProcessTitle(process.argv.slice(2));
+   const args = parseArgs(process.argv.slice(2));
++  if (args.writeAllowRun !== undefined &&
++      ((args.command !== "task" && args.command !== "check") || args.printSession || args.resume)) {
++    console.error("gnomon: --write-allow is supported only on a fresh task or an independent check");
++    process.exit(10);
++  }
+ 
+   // [audit.anchor] delivers sealed heads after the checkpoint at session end.
+   // In this process that delivery would die with `gnomon task`'s exit, so the
+diff --git a/packages/gnomon-core/src/check.test.ts b/packages/gnomon-core/src/check.test.ts
+index 927bd06..f23eea7 100644
+--- a/packages/gnomon-core/src/check.test.ts
++++ b/packages/gnomon-core/src/check.test.ts
+@@ -82,6 +82,49 @@ afterEach(() => {
+ 
+ const byId = (v: CheckVerdict, id: string) => v.checks.find((c) => c.id === id);
+ 
++describe("gnomon check — per-run write scope", () => {
++  it("uses the base role even if the changed tree would grant the supplied scope", async () => {
++    surface();
++    const base = commit("base");
++    put(".gnomon/roles.toml", '[roles.implement]\nmodel = "m"\nwrite_allow = ["**"]\n');
++    put("docs/readme.md", "updated");
++    const v = await runCheck({ dir: repo, base, role: "implement", writeAllowRun: ["docs/**"] });
++    expect(v).toMatchObject({ exit: 10, rules_rev: base, checks: [] });
++    expect(v.error).toBeTruthy();
++    expect(v.audit).toBeUndefined();
++  });
++
++  it("applies a run scope even when the role has no write_allow; includes the removed side of a rename", async () => {
++    surface();
++    const base = commit("base");
++    sh(["mv", "src/pay.txt", "src/moved.txt"]);
++    const head = commit("rename");
++    const v = await runCheck({ dir: repo, base, head, role: "plan", writeAllowRun: ["src/moved.txt"] });
++    expect(v).toMatchObject({ exit: 2, write_allow_run: ["src/moved.txt"] });
++    expect(byId(v, "write_allow")).toMatchObject({
++      status: "fail", inspected: 2,
++      findings: [{ path: "src/pay.txt", change: "D", rule: "write_allow_run", listed: "src/moved.txt" }],
++    });
++    const check = readFileSync(v.audit!.trail, "utf8").trim().split("\n")
++      .map((l) => JSON.parse(l) as AuditRecord).find((r) => r.kind === "check")!;
++    expect(check).toMatchObject({ hash: v.audit!.hash, write_allow_run: ["src/moved.txt"], exit: 2 });
++    expect(verifyTrail(v.audit!.trail)).toMatchObject({ ok: true, sealed: true });
++  });
++
++  it("accepts changes in either allowed path, but only records the normalized opt-in", async () => {
++    surface();
++    const base = commit("base");
++    put("src/a.txt", "a");
++    put("src/b.txt", "b");
++    const v = await runCheck({ dir: repo, base, role: "implement", writeAllowRun: ["src/b.txt", "src/a.txt", "src/b.txt"] });
++    expect(v).toMatchObject({ exit: 0, write_allow_run: ["src/a.txt", "src/b.txt"] });
++    expect(byId(v, "write_allow")).toMatchObject({ status: "pass", inspected: 2 });
++    const legacy = await runCheck({ dir: repo, base, role: "implement" });
++    expect(legacy.exit).toBe(0);
++    expect(legacy).not.toHaveProperty("write_allow_run");
++  });
++});
++
+ describe("gnomon check — a check that fails", () => {
+   it("write_allow: a path outside the role's list fails, and says which", async () => {
+     surface();
+diff --git a/packages/gnomon-core/src/check.ts b/packages/gnomon-core/src/check.ts
+index b2b1ee6..e211891 100644
+--- a/packages/gnomon-core/src/check.ts
++++ b/packages/gnomon-core/src/check.ts
+@@ -59,6 +59,7 @@ import { emptySurface, hostSurface } from "./host_surface.js";
+ import { readsRank } from "./sandbox_pin.js";
+ import { parseSurfaceTree, readSurfaceBlobs, SurfaceTreeError, writeSurfaceTree, type SurfaceEntry } from "./surface_tree.js";
+ import { AuditTrail, redact, resolveAudit, verifyTrail } from "./audit.js";
++import { validateRunWriteScope } from "./run_write_scope.js";
+ import { harnessBuild } from "./build.js";
+ import { runVerifySetup, verifyContext } from "./verify_run.js";
+ import { protectedChange } from "./verify_protects.js";
+@@ -67,6 +68,7 @@ import {
+   bashPolicy,
+   executeTool,
+   inSurface,
++  runWriteAllowed,
+   writeAllowed,
+   type ToolContext,
+ } from "./tools.js";
+@@ -114,6 +116,8 @@ export interface CheckVerdict {
+   /** A full sha, or "worktree" for the uncommitted tree. */
+   head: string;
+   role: string | null;
++  /** Normalized caller-supplied scope; absent when the role alone was checked. */
++  write_allow_run?: readonly string[];
+   /** Hash of the BASE surface — the rules this change was judged by. */
+   surface_hash: string | null;
+   checks: CheckEntry[];
+@@ -182,6 +186,7 @@ export interface CheckOptions {
+   /** Omitted: the working tree, uncommitted changes included. */
+   head?: string;
+   role?: string;
++  writeAllowRun?: readonly string[];
+   agent?: string;
+   /**
+    * Check 5's input, from a transcript adapter. Undefined: no transcript was
+@@ -607,6 +612,10 @@ async function judge(
+   const role = resolved.role;
+   verdict.role = role;
+   const roleDef = config.roles[role];
++  // Prove the request against the role at the caller's pinned revision,
++  // never against rules in the change being judged.
++  const runScope = validateRunWriteScope(opts.writeAllowRun, roleDef?.write_allow);
++  if (runScope !== undefined) verdict.write_allow_run = runScope;
+ 
+   // ── The tree head is judged in ─────────────────────────────────────────
+   // The worktree is judged where it stands. A named head that is what is
+@@ -706,7 +715,7 @@ async function judge(
+   async function judgePaths(): Promise<void> {
+     // ── 1. write_allow ───────────────────────────────────────────────────
+     const allow = (roleDef?.write_allow ?? []).filter((p) => p.trim().length > 0);
+-    if (allow.length === 0) {
++    if (allow.length === 0 && runScope === undefined) {
+       verdict.checks.push({
+         id: "write_allow",
+         status: "skipped",
+@@ -714,9 +723,16 @@ async function judge(
+       });
+     } else {
+       const findings: Array<Record<string, unknown>> = [];
++      // This context judges the subject's changes, not the trusted base
++      // [verify] command that the independent checker runs to inspect them.
++      const scopeCtx = runScope === undefined ? undefined : { ...ctx, writeAllowRun: runScope };
+       for (const c of paths) {
+-        const r = writeAllowed(ctx, abs(c.path));
+-        if (!r.ok) findings.push({ path: c.path, change: c.status, rule: "write_allow", listed: allow.join(", ") });
++        const path = abs(c.path);
++        if (!writeAllowed(ctx, path).ok) {
++          findings.push({ path: c.path, change: c.status, rule: "write_allow", listed: allow.join(", ") });
++        } else if (scopeCtx && !runWriteAllowed(scopeCtx, path).ok) {
++          findings.push({ path: c.path, change: c.status, rule: "write_allow_run", listed: scopeCtx.writeAllowRun.join(", ") });
++        }
+       }
+       verdict.checks.push({
+         id: "write_allow",
+@@ -1023,6 +1039,7 @@ function appendVerdict(
+       head_given: meta.given.head,
+       role: verdict.role,
+       role_source: meta.roleSource,
++      ...(verdict.write_allow_run !== undefined ? { write_allow_run: verdict.write_allow_run } : {}),
+       agent: meta.agent,
+       surface_hash: verdict.surface_hash,
+       ...(verdict.setup ? { setup: verdict.setup } : {}),
+diff --git a/packages/gnomon-core/src/live_record.test.ts b/packages/gnomon-core/src/live_record.test.ts
+index 426f5cc..306382f 100644
+--- a/packages/gnomon-core/src/live_record.test.ts
++++ b/packages/gnomon-core/src/live_record.test.ts
+@@ -419,6 +419,47 @@ describe("runTask keeps the record as it runs", () => {
+   const files = (root: string) => readdirSync(join(root, ".gnomon-audit")).filter((f) => f.endsWith(".jsonl") || f.endsWith(".json"));
+   const kinds = (trail: string) => readFileSync(trail, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+ 
++  it("records the selected run scope independently of the surface hash", async () => {
++    const { url } = await serve(false);
++    const root = surface(url);
++    writeFileSync(join(root, ".gnomon", "tools.toml"), '[[tools]]\nname = "read"\ndescription = "Read a file."\nenabled = true\n');
++    const config = loadConfig(root);
++    for (const scope of [undefined, ["x.txt"], ["y.txt"]] as const) {
++      const prior = new Set(filesIfStarted());
++      const rec = await runTask(config, "read x.txt", { role: "smol", yes: true, ...(scope ? { writeAllowRun: scope } : {}) });
++      expect(rec.stop_reason).toBe("answered");
++      expect(rec.write_allow_run).toEqual(scope);
++      const added = filesIfStarted().filter((f) => !prior.has(f));
++      const start = kinds(join(root, ".gnomon-audit", added.find((f) => f.endsWith(".jsonl"))!))[0];
++      const saved = readJson(join(root, ".gnomon-audit", added.find((f) => f.endsWith(".record.json"))!));
++      for (const row of [start, saved]) {
++        expect(row.write_allow_run).toEqual(scope);
++        if (!scope) expect(row).not.toHaveProperty("write_allow_run");
++        expect(row.surface_hash).toBe(rec.surface_hash);
++      }
++    }
++    const hashes = files(root).filter((f) => f.endsWith(".jsonl"))
++      .map((f) => kinds(join(root, ".gnomon-audit", f))[0].surface_hash);
++    expect(new Set(hashes).size).toBe(1);
++    expect(hashes.length).toBe(3);
++    function filesIfStarted() {
++      return existsSync(join(root, ".gnomon-audit")) ? files(root) : [];
++    }
++  });
++
++  it("retains the run ceiling in a partial, failed or killed record", () => {
++    const dir = tmp("gnomon-scope-live-");
++    for (const how of ["fail", "kill"] as const) {
++      const live = new LiveRecord({ dir, session: how, text: metadata });
++      const scope = Object.freeze(["reports/**"]);
++      live.open({ turn: 1, surface_hash: "surface", write_allow_run: scope, harness: "test", role: "r", model: "m", input: "", skills: [] });
++      expect(readJson(live.path!)).toMatchObject({ record_state: "partial", write_allow_run: scope });
++      const end = how === "fail" ? live.fail("test") : live.kill("SIGTERM");
++      expect(end!.record.write_allow_run).toEqual(scope);
++      expect(readJson(live.path!)).toMatchObject({ record_state: "final", write_allow_run: scope });
++    }
++  });
++
+   it("a run that ends writes the same record it returns, final, beside its trail", async () => {
+     const { url } = await serve(false);
+     const root = surface(url);
+diff --git a/packages/gnomon-core/src/live_record.ts b/packages/gnomon-core/src/live_record.ts
+index c3d949f..f1022fc 100644
+--- a/packages/gnomon-core/src/live_record.ts
++++ b/packages/gnomon-core/src/live_record.ts
+@@ -108,6 +108,7 @@ export interface OpenTurn {
+   /** 1 for `gnomon task`; the turn's number in a session */
+   turn: number;
+   surface_hash: string;
++  readonly write_allow_run?: readonly string[];
+   harness: string;
+   trust?: TrustOutcome;
+   surface_problems?: TaskRecord["surface_problems"];
+@@ -301,6 +302,7 @@ export class LiveRecord implements TurnLive {
+     const endpoint = now ? now.endpoint : t.endpoint;
+     return {
+       surface_hash: t.surface_hash,
++      ...(t.write_allow_run === undefined ? {} : { write_allow_run: t.write_allow_run }),
+       harness: t.harness,
+       ...(t.trust ? { trust: t.trust } : {}),
+       ...(t.surface_problems && t.surface_problems.length > 0 ? { surface_problems: t.surface_problems } : {}),
+diff --git a/packages/gnomon-core/src/mediator_record.test.ts b/packages/gnomon-core/src/mediator_record.test.ts
+index c240012..1ac5818 100644
+--- a/packages/gnomon-core/src/mediator_record.test.ts
++++ b/packages/gnomon-core/src/mediator_record.test.ts
+@@ -17,7 +17,8 @@
+  * "nothing the model sees changed" is a measurement, not a claim. Every server
+  * here is a fake on 127.0.0.1; nothing reaches a network or a model.
+  */
+-import { describe, it, expect, afterEach } from "vitest";
++import { describe, it, expect, afterEach, vi } from "vitest";
++import * as mcp from "./mcp.js";
+ import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+ import type { AddressInfo } from "node:net";
+ import { createHash } from "node:crypto";
+@@ -25,7 +26,8 @@ import { PassThrough } from "node:stream";
+ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { runTask, runSessionTurn, platformBlock } from "./prompt_loop.js";
++import { runTask, runSessionTurn, platformBlock, validateTaskWriteScope } from "./prompt_loop.js";
++import { clampToDefaults } from "./trust.js";
+ import { auditSurface, loadConfig, recomputeManifest, resolveContext, resolveUi } from "./config.js";
+ import { CallLedger, readUsageDetail } from "./mediators.js";
+ import { messagesTokens } from "./message_tokens.js";
+@@ -462,6 +464,110 @@ describe("the per-call record, on a streamed reply with reasoning and usage", ()
+     ]);
+   });
+ 
++  it.each(["chain", "delegate"] as const)("keeps the run write scope in a %s child", async (mode) => {
++    const { url, raws } = await serve((_body, n) => {
++      // Only a native task tool call or the next chain stage can reach this child.
++      const op = mode === "delegate" && n === 1 ? ["task", { role: "helper", instruction: "prepare output" }] :
++        n === 2 ? ["write", { path: "other.txt", content: "outside run" }] :
++        n === 3 ? ["write", { path: "result.txt", content: "inside run" }] : undefined;
++      if (!op) return json(n, null);
++      return { json: { choices: [{ message: { role: "assistant", content: "", tool_calls: [
++        { id: `c${n}`, type: "function", function: { name: op[0], arguments: JSON.stringify(op[1]) } }
++      ] }, finish_reason: "tool_calls" }], usage: usage(n) } };
++    });
++    const root = surface(url, { endpoint: "stream = false" });
++    const conf = join(root, ".gnomon", "config.toml");
++    writeFileSync(conf, readFileSync(conf, "utf8") + '\n[routing]\ndefault = "smol"\n' +
++      (mode === "chain" ? '\n[chain]\nstages = ["smol", "helper"]\n' : ""));
++    writeFileSync(join(root, ".gnomon", "roles.toml"),
++      '[roles.smol]\nmodel = "m1"\nendpoint = "target"\ntools = ["task"]\n' +
++      '[roles.helper]\nmodel = "m1"\nendpoint = "target"\ntools = ["write"]\nmax_steps = 8\n');
++    writeFileSync(join(root, ".gnomon", "tools.toml"), ["task", "write"].map((tool) =>
++      `[[tools]]\nname = "${tool}"\ndescription = "${tool}"\nenabled = true\n`).join("\n"));
++    const options = { yes: true, writeAllowRun: ["result.txt"], ...(mode === "delegate" ? { role: "smol" } : {}) };
++    const record = await runTask(loadConfig(root), "prepare output", options);
++    expect(record.write_allow_run).toEqual(["result.txt"]);
++    expect(raws.length).toBeGreaterThanOrEqual(4);
++    for (const raw of raws) {
++      const system = JSON.parse(raw).messages.find((m: { role: string }) => m.role === "system");
++      expect(system?.content).toContain("## Task write scope");
++      expect(system?.content).toContain('["result.txt"]');
++    }
++    expect(existsSync(join(root, "other.txt"))).toBe(false);
++    expect(readFileSync(join(root, "result.txt"), "utf8")).toBe("inside run");
++    const writes = trail(root, "tool_call").filter((r) => r.tool === "write");
++    expect(writes).toHaveLength(2);
++    expect(writes[0]).toMatchObject({ role: "helper", bucket: "refusal", write_allow_run_denied: true });
++    expect(writes[1]).not.toHaveProperty("write_allow_run_denied");
++  });
++
++  it("prevalidates the declared role even when clamping replaces its write_allow", () => {
++    const root = surface("http://127.0.0.1:1");
++    const config = loadConfig(root);
++    config.roles.coordinator = { model: "m1", tools: ["write"], write_allow: ["docs/reports/**"] };
++    const accepted = { role: "coordinator", writeAllowRun: ["docs/reports/budget.md"] };
++    const refused = { role: "coordinator", writeAllowRun: ["docs/other.md"] };
++    const effective = clampToDefaults(config);
++    // Scaffold coordinator scope is docs/**, specs/** and *.md, which
++    // demonstrates why pre-clamp admission is needed even though runtime
++    // retains its own effective-role admission.
++    expect(effective.roles.coordinator!.write_allow).toContain("docs/**");
++    expect(validateTaskWriteScope(config, "prepare report", accepted)).toEqual(accepted.writeAllowRun);
++    expect(validateTaskWriteScope(effective, "prepare report", accepted)).toEqual(accepted.writeAllowRun);
++    expect(validateTaskWriteScope(effective, "prepare report", refused)).toEqual(refused.writeAllowRun);
++    expect(() => validateTaskWriteScope(config, "prepare report", refused)).toThrow(/write-allow/);
++  });
++
++  it("prevalidates exact auto, default and explicit roles with chain precedence", () => {
++    const root = surface("http://127.0.0.1:1");
++    const config = loadConfig(root);
++    config.roles.smol!.write_allow = ["docs/**"];
++    config.roles.helper = { model: "m1", tools: ["write"], write_allow: ["src/**"] };
++    config.config.routing = { mode: "auto", default: "smol", rules: [{ match: "code", role: "helper" }] };
++    const write = { writeAllowRun: ["src/z.ts", "src/a.ts", "src/z.ts"] };
++    const scope = validateTaskWriteScope(config, "fix code", write);
++    expect(scope).toEqual(["src/a.ts", "src/z.ts"]);
++    expect(Object.isFrozen(scope)).toBe(true);
++    expect(() => validateTaskWriteScope(config, "prepare report", write)).toThrow(/write-allow/);
++    expect(() => validateTaskWriteScope(config, "fix code", { ...write, role: "smol" })).toThrow(/write-allow/);
++    expect(validateTaskWriteScope(config, "prepare report", { ...write, role: "helper" })).toEqual(scope);
++    config.config.chain = { stages: ["helper", "helper"] };
++    expect(validateTaskWriteScope(config, "prepare report", write)).toEqual(scope);
++    expect(() => validateTaskWriteScope(config, "fix code", { ...write, role: "smol" })).toThrow(/write-allow/);
++    config.config.chain = { stages: ["helper", "smol"] };
++    expect(() => validateTaskWriteScope(config, "fix code", write)).toThrow(/write-allow/);
++    expect(validateTaskWriteScope(config, "fix code", { ...write, role: "helper" })).toEqual(scope);
++  });
++
++  it("rejects scoped MCP before server connection, model request, or trail creation", async () => {
++    const { url, raws } = await serve((_body, n) => json(n, null));
++    const root = surface(url, { endpoint: "stream = false" });
++    const config = loadConfig(root);
++    config.tools.mcp_servers = { example: { command: "unused-test-server" } };
++    const connect = vi.spyOn(mcp, "connectMcp").mockImplementation(async () => { throw new Error("unexpected server startup"); });
++    try {
++      await expect(runTask(config, "read the docs", { role: "smol", writeAllowRun: ["docs/one.md"] })).rejects.toThrow(/write-allow.*MCP/);
++      expect(connect).not.toHaveBeenCalled();
++      expect(raws).toEqual([]);
++      expect(existsSync(join(root, ".gnomon-audit"))).toBe(false);
++    } finally {
++      connect.mockRestore();
++    }
++  });
++
++  it("rejects an incompatible later chain stage before any model request or trail", async () => {
++    const { url, raws } = await serve((_body, n) => json(n, null));
++    const root = surface(url, { endpoint: "stream = false" });
++    const conf = join(root, ".gnomon", "config.toml");
++    writeFileSync(conf, readFileSync(conf, "utf8") + '\n[routing]\ndefault = "smol"\n[chain]\nstages = ["smol", "helper"]\n');
++    writeFileSync(join(root, ".gnomon", "roles.toml"),
++      '[roles.smol]\nmodel = "m1"\nendpoint = "target"\ntools = ["read"]\nwrite_allow = ["docs/**"]\n' +
++      '[roles.helper]\nmodel = "m1"\nendpoint = "target"\ntools = ["read"]\nwrite_allow = ["src/**"]\n');
++    await expect(runTask(loadConfig(root), "read the docs", { writeAllowRun: ["docs/one.md"] })).rejects.toThrow(/write-allow/);
++    expect(raws).toEqual([]);
++    expect(existsSync(join(root, ".gnomon-audit"))).toBe(false);
++  });
++
+   it("records a delegated sub-turn's requests in its parent's record, at depth 1", async () => {
+     const { url, raws } = await serve((body, n) => {
+       if (n === 1) {
+diff --git a/packages/gnomon-core/src/prompt_loop.test.ts b/packages/gnomon-core/src/prompt_loop.test.ts
+index 80ab7d5..7b45430 100644
+--- a/packages/gnomon-core/src/prompt_loop.test.ts
++++ b/packages/gnomon-core/src/prompt_loop.test.ts
+@@ -3951,8 +3951,14 @@ describe("a declared chain is the shape of the turn", () => {
+     // Asking for one role and silently getting three would be worse than
+     // having no chain -- the same reason an explicit /role prefix beats the
+     // routing rules.
+-    const src = String(promptLoop.runTask);
+-    expect(src).toContain("options.role || declaredChain.length < 2");
++    const config = loadConfig(fixtureRoot);
++    config.roles.narrow = { model: "m", tools: ["write"], write_allow: ["docs/**"] };
++    config.roles.wide = { model: "m", tools: ["write"], write_allow: ["src/**"] };
++    config.config.chain = { stages: ["wide", "narrow"] };
++    const scope = ["src/reports/**"];
++    expect(String(promptLoop.runTask)).toContain("selectTaskRoles");
++    expect(() => promptLoop.validateTaskWriteScope(config, "fix code", { writeAllowRun: scope })).toThrow(/write-allow/);
++    expect(promptLoop.validateTaskWriteScope(config, "fix code", { role: "wide", writeAllowRun: scope })).toEqual(scope);
+   });
+ });
+ 
+diff --git a/packages/gnomon-core/src/prompt_loop.ts b/packages/gnomon-core/src/prompt_loop.ts
+index decad66..279974d 100644
+--- a/packages/gnomon-core/src/prompt_loop.ts
++++ b/packages/gnomon-core/src/prompt_loop.ts
+@@ -11,6 +11,7 @@
+ import * as readline from "node:readline";
+ import { spawn, type ChildProcess } from "node:child_process";
+ import { safeGit } from "./git_safe.js";
++import { validateRunWriteScope } from "./run_write_scope.js";
+ import { checkCitations } from "./citations.js";
+ import { mustFailFirst, readVerifyExit, readVerifyRun } from "./must_fail_first.js";
+ import { runVerifySetup, verifyContext } from "./verify_run.js";
+@@ -387,6 +388,8 @@ export type { Todo, RunNote };
+ 
+ export interface PromptState {
+   config: GnomonConfig;
++  /** Informational copy of the immutable operator-selected run ceiling. */
++  readonly writeAllowRun?: readonly string[];
+   /** What the boxed terminal folded out of the launch screen; `/status` prints it. */
+   startup?: StartupFold;
+   /**
+@@ -4724,6 +4727,8 @@ function printExchangeBoxed(exchange: PromptExchange, ui: ResolvedUi, box: BoxCt
+ 
+ /** Everything one turn needs that is not in PromptState. */
+ export interface TurnDeps {
++  /** Operator ceiling; nestedDeps preserves it for delegated and review turns. */
++  readonly writeAllowRun?: readonly string[];
+   approve: Approver;
+   progress: Progress;
+   ui: ResolvedUi;
+@@ -6935,6 +6940,12 @@ export function buildSystemPrompt(
+     { sandbox: resolveSandboxLevel(state.config) }
+   ) + platformBlock() + `\n\n${sessionModeBlock(state.interactive === true && !opts.delegated)}` +
+     promptProfileBlock(profile) +
++    (state.writeAllowRun === undefined ? "" :
++      "\n\n## Task write scope\n\n" +
++      "The operator has restricted this task's file writes to these project-relative globs: " +
++      JSON.stringify(state.writeAllowRun) + ". This restriction applies together with the role's existing permissions. " +
++      "Keep all changes within that intersection. Use native write and edit tools; commands and other tools whose write effects cannot be bounded may be refused. " +
++      "This note describes an enforced restriction and does not grant any additional permission.") +
+     // Last, and only once a bootstrap has run: "" otherwise, so a surface
+     // without one builds the prompt it always did. Appended rather than
+     // placed, so the turn that runs the bootstrap can extend the prompt it
+@@ -7119,6 +7130,9 @@ async function agenticTurn(
+   held: { jobs?: JobTable; skills?: SkillUse; memory?: MemoryUse } = {}
+ ): Promise<TurnResult> {
+   const config = state.config;
++  // The selected role can change for a delegation, review, or after a trust clamp.
++  // Refuse an incompatible handoff rather than dropping the caller's ceiling.
++  if (deps.writeAllowRun !== undefined) validateRunWriteScope(deps.writeAllowRun, config.roles[role]?.write_allow);
+   // What this turn does with skills, derived from what the loop already sees.
+   // The input is the last user message, which is what selectSkills matched on.
+   const skillUse = (held.skills = (() => {
+@@ -7362,6 +7376,7 @@ async function agenticTurn(
+     bashAllow: config.roles[role]?.bash_allow,
+     bashDeny: config.roles[role]?.bash_deny,
+     writeAllow: config.roles[role]?.write_allow,
++    ...(deps.writeAllowRun === undefined ? {} : { writeAllowRun: deps.writeAllowRun }),
+     // `[governance]` levels (governance.ts). Absent unless declared, so an
+     // undeclared surface builds the context it always did.
+     // The `secrets` / `ci` path lists come with it, and only with it.
+@@ -11431,6 +11446,7 @@ async function agenticTurn(
+         code: outcome.code,
+         bucket: mapBucket(outcome.code),
+         summary: outcome.summary,
++        ...(outcome.write_allow_run_denied ? { write_allow_run_denied: true } : {}),
+         // What the stamp observed, for a call that took one: true, false, or
+         // null for unknown. Written as observed, so an unknown is never
+         // recorded as the false it used to be read as.
+@@ -12234,6 +12250,8 @@ export function contextFields(counters: TurnCounters | undefined): Record<string
+ }
+ 
+ export interface TaskRecord {
++  /** Normalized operator-selected paths, distinct from the stable surface hash. */
++  readonly write_allow_run?: readonly string[];
+   /** Content hash of .gnomon/ — what determined this behaviour */
+   surface_hash: string;
+   /**
+@@ -12437,6 +12455,8 @@ export function gateCountersOutsideVolatile(counters: TurnCounters): TurnCounter
+ }
+ 
+ export interface RunTaskOptions {
++  /** Additional run-local path ceiling. Never mutates the declared surface. */
++  readonly writeAllowRun?: readonly string[];
+   role?: string;
+   /**
+    * `gnomon task --require-verify` (#235): the record carries the check's
+@@ -12607,6 +12627,52 @@ export function turnAfterThrow(err: unknown, now: TurnSoFar | null, route: Retur
+   };
+ }
+ 
++/** Resolve exactly the roles used by task admission and by the runtime. */
++function selectTaskRoles(config: GnomonConfig, input: string, options: Pick<RunTaskOptions, "role">) {
++  const routing = resolveRouting(config);
++  // suggest needs someone to ask, and a task run has nobody. It falls back to
++  // the declared default rather than silently promoting itself to auto.
++  const role =
++    options.role ??
++    (routing.mode === "auto"
++      ? routeInput(config, input, routing).role
++      : routing.default);
++
++  // A declared chain shapes the whole turn. An explicit --role overrides it:
++  // asking for one role and silently getting three would be worse than having
++  // no chain at all, and it is the same reasoning that lets an explicit /role
++  // prefix beat the routing rules.
++  const declaredChain = resolveChain(config);
++  const chain = options.role || declaredChain.length < 2 ? [] : declaredChain;
++  return { role, chain };
++}
++
++/**
++ * Validate the operator's scope against the declared roles before trust is
++ * settled. A caller must also validate the effective surface, as runTask does:
++ * clamping may change which roles or write restrictions are present.
++ */
++export function validateTaskWriteScope(
++  config: GnomonConfig,
++  input: string,
++  options: Pick<RunTaskOptions, "role" | "writeAllowRun"> = {}
++): readonly string[] | undefined {
++  if (options.writeAllowRun === undefined) return undefined;
++  // Even connection to an MCP server can run a process before its first tool.
++  if (Object.keys(config.tools?.mcp_servers ?? {}).length) {
++    throw new Error("--write-allow with configured MCP servers is not supported");
++  }
++  const { role, chain } = selectTaskRoles(config, input, options);
++  // A chain's stages, not the possibly unused routing default, execute writes.
++  let admitted: readonly string[] = options.writeAllowRun;
++  for (const active of chain.length ? chain : [role]) {
++    const declared = config.roles[active];
++    if (!declared) throw new Error("--write-allow: role not found: " + JSON.stringify(active));
++    admitted = validateRunWriteScope(admitted, declared.write_allow)!;
++  }
++  return admitted;
++}
++
+ /**
+  * Run one task without a terminal.
+  *
+@@ -12632,7 +12698,9 @@ export async function runTask(
+   input: string,
+   options: RunTaskOptions = {}
+ ): Promise<TaskRecord> {
+-  applyCredentials(undefined, declaredKeyVars(config));
++  // Validate the effective (possibly trust-clamped) surface before startup.
++  const writeAllowRun = validateTaskWriteScope(config, input, options);
++  if (writeAllowRun === undefined) applyCredentials(undefined, declaredKeyVars(config));
+   const verifyDeclared = resolveVerify(config);
+ 
+   // The surface audit ran only on the interactive path, so `gnomon task` -- the
+@@ -12662,24 +12730,12 @@ export async function runTask(
+     }
+   }
+ 
+-  const routing = resolveRouting(config);
+-  // suggest needs someone to ask, and a task run has nobody. It falls back to
+-  // the declared default rather than silently promoting itself to auto.
+-  const role =
+-    options.role ??
+-    (routing.mode === "auto"
+-      ? routeInput(config, input, routing).role
+-      : routing.default);
+-
+-  // A declared chain shapes the whole turn. An explicit --role overrides it:
+-  // asking for one role and silently getting three would be worse than having
+-  // no chain at all, and it is the same reasoning that lets an explicit /role
+-  // prefix beat the routing rules.
+-  const declaredChain = resolveChain(config);
+-  const chain = options.role || declaredChain.length < 2 ? [] : declaredChain;
++  const { role, chain } = selectTaskRoles(config, input, options);
+   const chainGate = resolveChainGate(config);
+ 
+-  const state: PromptState = { config, exchanges: [], currentRole: role };
++  if (writeAllowRun !== undefined) applyCredentials(undefined, declaredKeyVars(config));
++  const scopeMeta = writeAllowRun === undefined ? {} : { write_allow_run: writeAllowRun };
++  const state: PromptState = { config, exchanges: [], currentRole: role, ...(writeAllowRun === undefined ? {} : { writeAllowRun }) };
+   // Where this task's bash runs, recorded for the next session (trust.ts
+   // exec floor): a role that ran contained here may not leave it unasked.
+   // First: a root holding gnomon's own code, its data dir or the home
+@@ -12798,6 +12854,7 @@ export async function runTask(
+ 
+   audit.write("session_start", {
+     surface_hash,
++    ...scopeMeta,
+     // The trail names its harness for the same reason the record does.
+     harness: harnessBuild(),
+     cwd: process.cwd(),
+@@ -12873,6 +12930,7 @@ export async function runTask(
+   const liveOpen: OpenTurn = {
+     turn: 1,
+     surface_hash,
++    ...scopeMeta,
+     harness: harnessBuild(),
+     ...(options.trust ? { trust: options.trust } : {}),
+     surface_problems: surfaceFindings.map((p) => ({ where: p.where, problem: p.problem, fatal: p.fatal })),
+@@ -13046,7 +13104,7 @@ export async function runTask(
+         const stageInput = carried
+           ? chainStageInput(input, chain[i - 1]!, carried)
+           : input;
+-        const stageState: PromptState = { config, exchanges: [], currentRole: stageRole };
++        const stageState: PromptState = { config, exchanges: [], currentRole: stageRole, ...(writeAllowRun === undefined ? {} : { writeAllowRun }) };
+         stageState.mcp = state.mcp;
+         // The session's snapshot, once stage 1 has taken it: one bootstrap
+         // per run, not one per stage.
+@@ -13074,6 +13132,7 @@ export async function runTask(
+           live,
+           toolTimes,
+           unattended: true,
++          ...(writeAllowRun === undefined ? {} : { writeAllowRun }),
+           ...deadlineDeps,
+         });
+         shadow?.turnEnd(stageInfo, shadowOutcome(r, stageInfo.t0));
+@@ -13145,6 +13204,7 @@ export async function runTask(
+         live,
+         toolTimes,
+         unattended: true,
++        ...(writeAllowRun === undefined ? {} : { writeAllowRun }),
+         ...deadlineDeps,
+       });
+       shadow?.turnEnd(turnInfo, shadowOutcome(turn, turnInfo.t0));
+@@ -13278,6 +13338,7 @@ export async function runTask(
+ 
+   const record: TaskRecord = {
+     surface_hash,
++    ...scopeMeta,
+     harness: harnessBuild(),
+     ...(trust ? { trust } : {}),
+     // Non-fatal surface findings, so a scripted consumer can see what the
+diff --git a/packages/gnomon-core/src/run_write_scope.test.ts b/packages/gnomon-core/src/run_write_scope.test.ts
+new file mode 100644
+index 0000000..e3f9d63
+--- /dev/null
++++ b/packages/gnomon-core/src/run_write_scope.test.ts
+@@ -0,0 +1,129 @@
++import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
++import { chmodSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { validateRunWriteScope } from "./run_write_scope.js";
++import { bashPrecheck, executeTool, runWriteAllowed, toolCallPolicy, writePrecheck, type ToolContext } from "./tools.js";
++
++describe("run write scope: conservative admission", () => {
++  it("omitted is unchanged; explicit scope is sorted, deduplicated and independent of caller storage", () => {
++    expect(validateRunWriteScope(undefined, [])).toBeUndefined();
++    const req = ["src/b/**", "README.md", "src/b/**"];
++    const result = validateRunWriteScope(req, ["src/**", "**/*.md"]);
++    expect(result).toEqual(["README.md", "src/b/**"]);
++    req[0] = "**";
++    expect(Object.isFrozen(result)).toBe(true);
++    expect(result).not.toContain("**");
++  });
++  it.each([
++    [["src/**/*.ts"], ["src/**/*.ts"]], [["src/x.ts"], ["src/*.ts"]], [["src/**/*.ts"], ["src/**"]],
++    [["reports/a.json"], []], [["reports/**"], ["**/*"]],
++  ])("accepts provable containment %j under %j", (requested, role) => {
++    expect(validateRunWriteScope(requested, role)).toEqual(requested);
++  });
++  it.each([
++    [["srcx/**"], ["src/**"]], [["src/**"], ["src/*.ts"]], [["src/file"], ["src/??"]],
++    [["src"], ["src/**"]], [["**/*.ts"], ["src/**/*.ts"]], [["src/*.ts", "outside"], ["src/**"]],
++  ])("refuses widening or unproved %j under %j", (requested, role) => {
++    expect(() => validateRunWriteScope(requested, role)).toThrow(/within/);
++  });
++  it.each(["", "/abs", "../foo", "a/../c", "./x", "a/", "a//b", "C:/x", "a\\b", "a:b", "{a,b}", "a[1]", " a", ". ", "a\n", "aux.txt", "a***b"])("refuses nonportable scope %j", (p) => {
++    expect(() => validateRunWriteScope([p], undefined)).toThrow();
++  });
++  it("refuses an ambiguous empty, overly long, or too large request", () => {
++    for (const opts of [[], new Array(65).fill("a"), ["x".repeat(1025)]]) {
++      expect(() => validateRunWriteScope(opts, undefined)).toThrow();
++    }
++  });
++});
++
++describe("run write scope: actual governed paths", () => {
++  let root: string;
++  beforeEach(() => {
++    root = mkdtempSync(join(tmpdir(), "gnomon-scope-"));
++    for (const dir of ["src", "src/a", "src/b", ".gnomon"]) mkdirSync(join(root, dir));
++    writeFileSync(join(root, "src/b/other.txt"), "unchanged");
++  });
++  afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
++  const c = (extras: Partial<ToolContext> = {}): ToolContext => ({
++    root, sandbox: "confined", gate: "never", approve: vi.fn(async () => true),
++    timeoutMs: 2000, maxOutputBytes: 800, writeAllow: ["src/**"], writeAllowRun: ["src/a/**"], ...extras,
++  });
++  const offered = new Set(["read", "write", "edit", "bash"]);
++  it("allows the scoped write but rejects its sibling, including during edit", async () => {
++    const ctx = c();
++    const good = await executeTool("write", {path:"src/a/ok", content:"old"}, ctx, offered);
++    expect(good.code).toBe(0);
++    const edit = await executeTool("edit", {path:"src/a/ok", old_text:"old", new_text:"new"}, ctx, offered);
++    expect(edit.code).toBe(0);
++    expect(readFileSync(join(root, "src/a/ok"), "utf8")).toBe("new");
++    const bad = await executeTool("edit", {path:"src/b/other.txt", old_text:"unchanged", new_text:"bad"}, ctx, offered);
++    expect(bad.code).toBe(2);
++    expect(bad.summary).toContain("task write scope");
++    expect(readFileSync(join(root, "src/b/other.txt"), "utf8")).toBe("unchanged");
++  });
++  it.each(["observe", "advise"] as const)("denies even when the role write family is %s and approval would say yes", async (level) => {
++    const ctx = c({gate:"always", governance:{levels:{write:level, bash:level, secrets:"prevent", ci:"prevent", network:"prevent",rules:"prevent"}, layers:["repo"]}});
++    const args = {path:"src/b/other.txt", content:"new"};
++    const p = await toolCallPolicy("write", args, ctx, offered);
++    expect(p).toMatchObject({decision:"deny", verdict:"deny", family:null, level:null, rule:"write_allow", pattern:"run:write_allow"});
++    expect((await executeTool("write", args, ctx, offered)).code).toBe(2);
++    expect(ctx.approve).not.toHaveBeenCalled();
++  });
++  it("enforces the actual child role as well as an inherited run ceiling", () => {
++    expect(runWriteAllowed(c({writeAllowRun:["src/**"], writeAllow:["src/b/**"]}), join(root,"src/a/leaf")).ok).toBe(false);
++  });
++  it("does not bypass the run ceiling for surface consent or extra roots", () => {
++    expect(writePrecheck("write", {path:".gnomon/notes",content:"x"}, c({allow:"all"}))).toHaveProperty("refusal.rule", "write_allow");
++    expect(runWriteAllowed(c({writeAllow:["**"],writeAllowRun:["**"],sandbox:"off"}), join(root,"../x")).ok).toBe(false);
++  });
++  it.skipIf(process.platform === "win32")("refuses ambiguous named links and hardlinks in either direction", () => {
++    symlinkSync("../b",join(root,"src/a/alias"));
++    symlinkSync("../a",join(root,"src/b/alias"));
++    linkSync(join(root,"src/b/other.txt"),join(root,"src/a/linked"));
++    for (const path of ["src/a/alias/other.txt","src/b/alias/new","src/a/linked"]) {
++      expect(runWriteAllowed(c(),join(root,path)).ok).toBe(false);
++    }
++  });
++  it("runs one permitted literal shell write and denies the same write to a sibling", async () => {
++    const ctx = c();
++    expect((await executeTool("bash",{command:"echo yes > src/a/ok"},ctx,offered)).code).toBe(0);
++    expect(readFileSync(join(root,"src/a/ok"),"utf8").trim()).toBe("yes");
++    expect((await executeTool("bash",{command:"echo again >> src/a/ok"},ctx,offered)).code).toBe(0);
++    expect(readFileSync(join(root,"src/a/ok"),"utf8").trim()).toBe("yes\nagain");
++    expect((await executeTool("bash",{command:"grep -qx again src/a/ok"},ctx,offered)).code).toBe(0);
++    expect((await executeTool("bash",{command:"echo no > src/b/other.txt"},ctx,offered)).code).toBe(2);
++    expect((await executeTool("bash",{command:"echo no >> src/b/other.txt"},ctx,offered)).code).toBe(2);
++    expect(readFileSync(join(root,"src/b/other.txt"),"utf8")).toBe("unchanged");
++  });
++  it("allows only simple literal read commands and rejects unknown effects/interactive jobs before dispatch", () => {
++    for (const command of ["pwd", "true", "cat src/b/other.txt", "grep -qx unchanged src/b/other.txt",
++      "ls -la src", "wc -l src/b/other.txt", "head -n 1 src/b/other.txt", "tail -1 src/b/other.txt"]) {
++      expect(bashPrecheck({command}, c()), command).toBeNull();
++    }
++    for (const command of ["make", "git status", "rg unchanged src", "find src", "sort src/b/other.txt",
++      "cat src/b/other.txt | wc -l", "pwd; true", "grep --color=auto unchanged src/b/other.txt", "cat src/*",
++      "echo x > $OUTPUT"]) {
++      expect(bashPrecheck({command},c()), command).toMatchObject({rule:"write_allow", pattern:"run:write_allow"});
++    }
++    expect(bashPrecheck({command:"pwd",interactive:true},c())).toMatchObject({rule:"write_allow", pattern:"run:write_allow"});
++    expect(bashPrecheck({command:"make"}, c({writeAllowRun:undefined}))).toBeNull();
++  });
++  it.skipIf(process.platform === "win32")("uses the root-aware native writer even if the ordinary sandbox is off", async () => {
++    const path = "src/a/ok";
++    const absolute = join(root, path);
++    writeFileSync(absolute, "old");
++    chmodSync(absolute, 0o640);
++    const ctx = c({sandbox:"off"});
++    expect((await executeTool("write", {path,content:"updated"},ctx,offered)).code).toBe(0);
++    expect(statSync(absolute).mode & 0o777).toBe(0o640);
++    chmodSync(absolute, 0o4640);
++    const rejected = await executeTool("write", {path,content:"not written"},ctx,offered);
++    expect(rejected).toMatchObject({code:2, write_allow_run_denied:true});
++    expect(bashPrecheck({command:"echo unchanged >> src/a/ok"},ctx)).toMatchObject({rule:"write_allow", pattern:"run:write_allow"});
++    expect(readFileSync(absolute, "utf8")).toBe("updated");
++  });
++  it.each(["skill","job","mcp__test__save","unknown_tool"])("declines %s rather than guessing what it may write", async (name) => {
++    expect(await executeTool(name,{},c(),new Set([name]))).toMatchObject({code:2, summary:expect.stringContaining("task write scope")});
++  });
++});
+diff --git a/packages/gnomon-core/src/run_write_scope.ts b/packages/gnomon-core/src/run_write_scope.ts
+new file mode 100644
+index 0000000..24ff4f7
+--- /dev/null
++++ b/packages/gnomon-core/src/run_write_scope.ts
+@@ -0,0 +1,89 @@
++/**
++ * Compile one glob to an anchored RegExp.
++ *
++ * Globs, not regexes, unlike bash_allow. A path pattern written as a regex is
++ * over-permissive by default in a way that is easy to miss: `docs/` matches
++ * `src/docs/anything`, because an unanchored regex matches a substring and `.`
++ * is any character. A scope that silently permits more than it reads is worse
++ * than no scope, so paths take the notation where the obvious spelling is also
++ * the safe one.
++ *
++ * `*` stops at a separator, `**` crosses them, and `**` followed by a
++ * separator also matches nothing at all — so `**\/*.md` covers both `NOTES.md`
++ * and `docs/NOTES.md`.
++ */
++export function globToRegExp(glob: string, flags = ""): RegExp {
++  let out = "";
++  for (let i = 0; i < glob.length; i++) {
++    const c = glob[i];
++    if (c === "*") {
++      if (glob[i + 1] === "*") {
++        if (glob[i + 2] === "/") {
++          out += "(?:.*/)?";
++          i += 2;
++        } else {
++          out += ".*";
++          i += 1;
++        }
++      } else {
++        out += "[^/]*";
++      }
++    } else if (c === "?") {
++      out += "[^/]";
++    } else {
++      out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++    }
++  }
++  return new RegExp(`^${out}$`, flags);
++}
++
++
++// Scope patterns are data: no surface mutation, directory enumeration or inference
++// from what happens to exist today. A false negative is a usage error, not a grant.
++const PORTABLE_PART = /^[A-Za-z0-9._+@*? -]+$/;
++const DOS_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
++export function isRunScopePath(path: string, glob = false): boolean {
++  if (!path || path.length > 1024 || path.trim() !== path || /[\x00-\x1f\x7f]/.test(path)) return false;
++  const parts = path.split("/");
++  return parts.length <= 64 && parts.every((s) => !!s && s !== "." && s !== ".." &&
++    PORTABLE_PART.test(s) && !/[. ]$/.test(s) && !DOS_DEVICE.test(s) &&
++    (glob ? (!s.includes("**") || s === "**") : !/[*?]/.test(s)));
++}
++
++function validPattern(p: string): boolean {
++  return isRunScopePath(p, true) && (p.match(/[*?]/g)?.length ?? 0) <= 8;
++}
++
++export function scopeGlobMatches(pattern: string, rel: string): boolean {
++  const match = globToRegExp(pattern, process.platform === "win32" ? "i" : "").exec(rel);
++  return match !== null && match[0] === rel;
++}
++
++function covers(role: string, requested: string): boolean {
++  if (!validPattern(role)) return false;
++  if (role === requested || role === "**" || role === "**/*") return true;
++  if (!/[*?]/.test(requested)) return scopeGlobMatches(role, requested);
++  // A literal directory plus a slash cannot also name a similarly prefixed sibling.
++  const subtree = /^([^*?]+)\/\*\*$/.exec(role);
++  return !!subtree && requested.startsWith(subtree[1]! + "/");
++}
++
++export function validateRunWriteScope(
++  requested: readonly string[] | undefined,
++  roleAllow: readonly string[] | undefined
++): readonly string[] | undefined {
++  if (requested === undefined) return undefined;
++  if (!Array.isArray(requested) || !requested.length || requested.length > 64) {
++    throw new Error("--write-allow requires 1 to 64 non-empty project-relative globs");
++  }
++  const ceiling = (roleAllow ?? []).filter((p) => p.trim().length > 0);
++  for (const p of requested) {
++    if (typeof p !== "string" || !validPattern(p)) {
++      throw new Error("--write-allow: invalid or unsupported project-relative glob: " + JSON.stringify(p));
++    }
++    if (ceiling.length && !ceiling.some((r) => covers(r, p))) {
++      throw new Error("--write-allow: cannot prove " + JSON.stringify(p) + " is within the role's write_allow");
++    }
++  }
++  return Object.freeze([...new Set<string>(requested)].sort());
++}
+diff --git a/packages/gnomon-core/src/skill_mine.test.ts b/packages/gnomon-core/src/skill_mine.test.ts
+index 498c8e1..c41f0bc 100644
+--- a/packages/gnomon-core/src/skill_mine.test.ts
++++ b/packages/gnomon-core/src/skill_mine.test.ts
+@@ -157,6 +157,48 @@ describe("gnomon skill mine", () => {
+     expect(mineCandidates(cfg())).toEqual([]);
+   });
+ 
++  it("keeps task-scope denials audited but never mines them as role-level patterns", async () => {
++    const base: ToolContext = {
++      root,
++      sandbox: "confined",
++      gate: "never",
++      approve: async () => true,
++      timeoutMs: 2000,
++      maxOutputBytes: 800,
++      writeAllow: ["gen/**"],
++      writeAllowRun: ["docs/**"],
++      governance: { levels: { write: "advise", bash: "prevent", network: "prevent", secrets: "prevent", rules: "prevent", ci: "prevent" }, layers: ["repo"] },
++    };
++    for (const [i, path] of ["gen/a.ts", "gen/b.ts", "gen/c.ts"].entries()) {
++      // The missing edit text also causes schema repair to append its advice.
++      // Neither transformation may discard the typed scope-denial marker.
++      const refused = await executeTool("edit", { path }, base, new Set(["edit"]));
++      expect(refused.code).toBe(2);
++      expect(refused.write_allow_run_denied).toBe(true);
++      expect(refused.governance).toMatchObject({ rule: "write_allow", family: null, level: null, decision: "deny" });
++      expect(refused.content).toContain("does not match its parameters");
++      const record = new AuditTrail(settings(), `scope${i}`).write("tool_call", {
++        role: "implement", tool: "edit", target: path, gated: false,
++        code: refused.code, bucket: "refusal", summary: refused.summary,
++        write_allow_run_denied: refused.write_allow_run_denied, governance: refused.governance,
++      })!;
++      expect(record.write_allow_run_denied).toBe(true);
++      expect(classifyRefusal(record)).toBeNull();
++      // The marker is authoritative even when the summary is altered.
++      expect(classifyRefusal({ ...record, summary: "edit path — not permitted for this role" })).toBeNull();
++      // The summary preserves the same exclusion for older records.
++      expect(classifyRefusal({ ...record, write_allow_run_denied: undefined })).toBeNull();
++    }
++    expect(mineCandidates(cfg())).toEqual([]);
++    // Legacy, genuinely role-level denials are still counted.
++    for (const [i, path] of ["gen/a.ts", "gen/b.ts", "gen/c.ts"].entries()) {
++      refusedWrite(new AuditTrail(settings(), `role${i}`), path);
++    }
++    const candidates = mineCandidates(cfg());
++    expect(candidates).toHaveLength(1);
++    expect(candidates[0]).toMatchObject({ rule: "write_allow", role: "implement", pattern: "gen/*.ts" });
++  });
++
+   it("counts sessions, not records: one session refused five times is not a pattern", () => {
+     // Fails on the first version, which counted records: five retries inside
+     // one session made a candidate.
+diff --git a/packages/gnomon-core/src/skill_mine.ts b/packages/gnomon-core/src/skill_mine.ts
+index ea92d2c..e3cb450 100644
+--- a/packages/gnomon-core/src/skill_mine.ts
++++ b/packages/gnomon-core/src/skill_mine.ts
+@@ -118,6 +118,11 @@ export function classifyRefusal(
+   const tool = typeof r.tool === "string" ? r.tool : "";
+   const target = typeof r.target === "string" ? r.target : "";
+ 
++  // A task-specific scope can differ on every run under the same surface.
++  // Its denials are kept in the audit, but do not indicate that a persistent
++  // role's policy or skill needs adjusting. Older records (or consumers
++  // dropping the typed marker) still carry the explicit summary.
++  if (r.write_allow_run_denied === true || summary === tool + " — refused (task write scope)") return null;
+   let m: RegExpExecArray | null;
+   if ((m = /— denied by bash_deny \((.*)\)$/.exec(summary))) {
+     return { rule: "bash_deny", pattern: m[1]! };
+diff --git a/packages/gnomon-core/src/tools.ts b/packages/gnomon-core/src/tools.ts
+index 8466cdb..db56d59 100644
+--- a/packages/gnomon-core/src/tools.ts
++++ b/packages/gnomon-core/src/tools.ts
+@@ -36,6 +36,7 @@ import {
+ import type { OsSandbox } from "gnomon-natives";
+ import { resolve, relative, isAbsolute, dirname, basename, join, sep, win32 as win32Path } from "node:path";
+ import { escapesBase } from "./rel_path.js";
++import { globToRegExp, isRunScopePath, scopeGlobMatches } from "./run_write_scope.js";
+ import { createHash } from "node:crypto";
+ import { fileURLToPath } from "node:url";
+ import { lookup as dnsLookupCb } from "node:dns";
+@@ -169,8 +170,26 @@ function unreadable(tool: "write" | "edit", path: string, err: unknown): ToolOut
+ }
+ 
+ /** Write a model-named file: never through a symlink, a hard link, or into a non-regular file. */
+-function writeModelFile(ctx: Pick<ToolContext, "sandbox" | "root" | "extraRoots">, abs: string, text: string): void {
+-  writeRegular(fsRoots(ctx), abs, text);
++function writeModelFile(ctx: Pick<ToolContext, "sandbox" | "root" | "extraRoots" | "writeAllowRun">, abs: string, text: string): void {
++  if (ctx.writeAllowRun === undefined) {
++    writeRegular(fsRoots(ctx), abs, text);
++    return;
++  }
++  // An explicit task scope has a repository root even when the ordinary
++  // role's file sandbox is "off". Preserve the scoped name: unlike
++  // writeRegular's real-path resolution, writeFileIn's rooted walk never
++  // deliberately follows a newly introduced symlink to another in-root file.
++  let mode = 0o644;
++  try {
++    const st = lstatSync(abs);
++    if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || (st.mode & 0o6000) !== 0) {
++      throw new RootWriteError("Not a single-link regular file without setuid/setgid bits: " + abs);
++    }
++    mode = st.mode & 0o777;
++  } catch (e) {
++    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
++  }
++  writeFileIn(ctx.root, abs, text, mode);
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -208,6 +227,8 @@ export interface ToolOutcome {
+   code: number;
+   /** Present only under a declared `[governance]`: the verdict, the decision and the level. */
+   governance?: ToolGovernance;
++  /** Structural per-task denial, even when role governance is not declared. */
++  write_allow_run_denied?: true;
+   /** What goes back to the model as the tool message */
+   content: string;
+   /** One line for the transcript */
+@@ -1298,6 +1319,8 @@ export interface ToolContext {
+    * revising a file in place — `write` will happily create src/main.rs.
+    */
+   writeAllow?: string[];
++  /** Optional immutable per-task ceiling; independent of advisory role levels. */
++  readonly writeAllowRun?: readonly string[];
+   root: string;
+   /**
+    * Where a bash call's line starts, for `[approval] readonly_bash`'s git
+@@ -3612,6 +3635,12 @@ export function bashPrecheck(args: Record<string, unknown>, ctx: ToolContext): P
+     return { code: TOOL_FAILED, content: "Empty command.", summary: "bash — empty" };
+   }
+ 
++  if (ctx.writeAllowRun !== undefined) {
++    if (args.interactive === true || args.background === true) return scopedRefusal("bash", "Interactive or background execution is not scoped.");
++    const r = scopedShellRefusal(command, ctx);
++    if (r) return r;
++  }
++
+   // Deny first, then the allow-list: see bashPolicy.
+   const refused = bashPolicy(command, ctx.bashAllow, ctx.bashDeny);
+   if (refused && applies(ctx, "bash", refused)) return refused;
+@@ -5281,7 +5310,7 @@ function archiveMembers(abs: string, kind: "tar" | "unzip", roots: string[] = []
+ /** A precheck's answer, minus the bookkeeping a tool does not hand the model. */
+ function outcomeOf(pre: Precheck): ToolOutcome {
+   const { rule: _rule, pattern: _pattern, ...outcome } = pre;
+-  return outcome;
++  return _pattern === "run:write_allow" ? { ...outcome, write_allow_run_denied: true } : outcome;
+ }
+ 
+ /**
+@@ -5380,6 +5409,8 @@ async function bashTool(
+         summary: `bash — denied`,
+       };
+     }
++    const stillScoped = scopedShellRefusal(command, ctx);
++    if (stillScoped) return outcomeOf(stillScoped);
+   }
+ 
+   // A command that already timed out this turn will time out again, and the
+@@ -6423,44 +6454,7 @@ async function jobTool(args: Record<string, unknown>, ctx: ToolContext): Promise
+   return jobReport(job, table, ctx);
+ }
+ 
+-/**
+- * Compile one glob to an anchored RegExp.
+- *
+- * Globs, not regexes, unlike bash_allow. A path pattern written as a regex is
+- * over-permissive by default in a way that is easy to miss: `docs/` matches
+- * `src/docs/anything`, because an unanchored regex matches a substring and `.`
+- * is any character. A scope that silently permits more than it reads is worse
+- * than no scope, so paths take the notation where the obvious spelling is also
+- * the safe one.
+- *
+- * `*` stops at a separator, `**` crosses them, and `**` followed by a
+- * separator also matches nothing at all — so `**\/*.md` covers both `NOTES.md`
+- * and `docs/NOTES.md`.
+- */
+-export function globToRegExp(glob: string, flags = ""): RegExp {
+-  let out = "";
+-  for (let i = 0; i < glob.length; i++) {
+-    const c = glob[i];
+-    if (c === "*") {
+-      if (glob[i + 1] === "*") {
+-        if (glob[i + 2] === "/") {
+-          out += "(?:.*/)?";
+-          i += 2;
+-        } else {
+-          out += ".*";
+-          i += 1;
+-        }
+-      } else {
+-        out += "[^/]*";
+-      }
+-    } else if (c === "?") {
+-      out += "[^/]";
+-    } else {
+-      out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+-    }
+-  }
+-  return new RegExp(`^${out}$`, flags);
+-}
++export { globToRegExp } from "./run_write_scope.js";
+ 
+ /**
+  * Is this role allowed to modify this path?
+@@ -7239,6 +7233,91 @@ export function writeAllowed(
+     : { ok: false, rel, listed: allowed.map((p) => `"${p}"`).join(", ") };
+ }
+ 
++
++// A scoped task constrains BOTH the name that changes in a Git diff and the
++// object written. Links and ambiguous filesystem errors abstain rather than
++// projecting an allow decision onto an object we cannot identify.
++export function runWriteAllowed(ctx: ToolContext, abs: string): ReturnType<typeof writeAllowed> {
++  const run = ctx.writeAllowRun;
++  if (run === undefined) return { ok: true };
++  const root = resolve(ctx.root);
++  const rel = relative(root, abs).split(sep).join("/");
++  const deny = { ok: false as const, rel, listed: run.map((p) => JSON.stringify(p)).join(", ") };
++  if (!isRunScopePath(rel) || escapesBase(rel) || !run.some((p) => scopeGlobMatches(p, rel))) return deny;
++  let at = root;
++  const parts = rel.split("/");
++  for (let i = 0; i < parts.length; i++) {
++    at = join(at, parts[i]!);
++    try {
++      const s = lstatSync(at);
++      if (s.isSymbolicLink() || (i < parts.length - 1 ? !s.isDirectory() :
++        (!s.isDirectory() && (!s.isFile() || s.nlink !== 1 || (s.mode & 0o6000) !== 0)))) return deny;
++    } catch (e) {
++      if ((e as NodeJS.ErrnoException).code === "ENOENT") break;
++      return deny;
++    }
++  }
++  const physical = relative(realpathOrSelf(root), realpathOfNearest(abs)).split(sep).join("/");
++  if (!isRunScopePath(physical) || escapesBase(physical) || !run.some((p) => scopeGlobMatches(p, physical))) return deny;
++  const role = ctx.writeAllow?.filter((p) => p.trim().length > 0) ?? [];
++  if (role.length && (!role.some((p) => scopeGlobMatches(p, rel)) || !role.some((p) => scopeGlobMatches(p, physical)))) return deny;
++  return { ok: true };
++}
++
++const scopedRefusal = (tool: string, why: string): Precheck => ({
++  rule: "write_allow", pattern: "run:write_allow", code: TOOL_DENIED,
++  summary: tool + " — refused (task write scope)",
++  content: "Refused (write_allow_run): " + why,
++});
++
++function scopedFileRefusal(tool: string, ctx: ToolContext, abs: string): Precheck | null {
++  if (ctx.writeAllowRun === undefined) return null;
++  const verdict = runWriteAllowed(ctx, abs);
++  return verdict.ok ? null : scopedRefusal(tool, "This task does not permit the write to " + JSON.stringify(verdict.rel) + ".");
++}
++
++// The ordinary read-only approval classifier covers much more than a
++// scoped task needs, including config-dependent programs and pipelines.
++// Restrict the scoped form to one command with literal words and a small
++// allow-list of read-only short options. This is intentionally incomplete:
++// absence from the grammar means use the native reads/search tools instead.
++function scopedReadOnlyBash(command: string, where: { root: string; cwd: string | null }): boolean {
++  const text = command.trim();
++  if (text !== command || !/^[A-Za-z0-9._+@/-]+(?: +[A-Za-z0-9._+@/-]+)*$/.test(text)) return false;
++  const [prog, ...words] = text.split(/ +/);
++  const flags: Readonly<Record<string, RegExp>> = {
++    cat: /^-[AbEnsTtuv]+$/,
++    grep: /^-[EFGchilnqsvwx]+$/,
++    head: /^(?:-[0-9]+|-n)$/,
++    tail: /^(?:-[0-9]+|-n)$/,
++    wc: /^-[clmwL]+$/,
++    ls: /^-[aAldh1]+$/,
++  };
++  if (prog === "true" || prog === "pwd") return words.length === 0 && readOnlyBash(command, where).readonly;
++  if (!prog || !Object.hasOwn(flags, prog)) return false;
++  const allowedFlag = flags[prog]!;
++  if (words.some((w) => w.startsWith("-") && w !== "-" && w !== "--" && !allowedFlag.test(w))) return false;
++  return readOnlyBash(command, where).readonly;
++}
++
++function scopedShellRefusal(command: string, ctx: ToolContext): Precheck | null {
++  if (ctx.writeAllowRun === undefined) return null;
++  const where = { root: ctx.root, cwd: ctx.bashCwd === undefined ? ctx.root : ctx.bashCwd };
++  if (scopedReadOnlyBash(command, where)) return null;
++  // A single builtin with simple literal words and one literal redirection.
++  // Never infer that a general script only writes targets extracted from its text.
++  const out = /^echo(?: [A-Za-z0-9_+.@-]+)* +>>? +([A-Za-z0-9_.+@/-]+)$/;
++  const m = out.exec(command);
++  if (m && m[0] === command && where.cwd && resolve(where.cwd) === resolve(ctx.root) && isRunScopePath(m[1]!)) {
++    return scopedFileRefusal("bash", ctx, resolve(ctx.root, m[1]!));
++  }
++  return scopedRefusal("bash", "The effects of this command are not bounded by the task write scope. Use write/edit for a permitted file or a read-only command.");
++}
++
++// An allow-list here is intentional: new or external tools do not silently
++// acquire the right to mutate a workspace that was explicitly narrowed.
++const RUN_SCOPE_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "glob", "compute", "todo", "note", "webfetch", "task"]);
++
+ /**
+  * `todo` — the checklist a long run is steered by.
+  *
+@@ -8250,6 +8329,8 @@ export function writePrecheck(
+       if (applies(ctx, tool, refusal)) return { refusal };
+     }
+   }
++  const scopeRefusal = scopedFileRefusal(tool, ctx, resolve(ctx.root, path));
++  if (scopeRefusal) return { refusal: scopeRefusal };
+   let abs = resolveInRoot(ctx.root, path, ctx.sandbox, ctx.extraRoots);
+   if (!abs) {
+     const refusal: Precheck = {
+@@ -8375,6 +8456,8 @@ async function writeTool(
+           summary: `write ${path} — surface edit denied`,
+         };
+       }
++      const stillScoped = scopedFileRefusal("write", ctx, abs);
++      if (stillScoped) return outcomeOf(stillScoped);
+     }
+     try {
+       // Pinned before the write so the drift report carries both ends.
+@@ -8458,6 +8541,8 @@ async function writeTool(
+       };
+     }
+ 
++    const stillScoped = scopedFileRefusal("write", ctx, abs);
++    if (stillScoped) return outcomeOf(stillScoped);
+     // The file is re-read AFTER approval, and the write refused if it moved.
+     //
+     // `before` was read before `await ctx.approve`, and the content written is
+@@ -8657,6 +8742,8 @@ async function editTool(
+       };
+     }
+   
++    const stillScoped = scopedFileRefusal("edit", ctx, abs);
++    if (stillScoped) return outcomeOf(stillScoped);
+     // Re-read after approval; refuse if it moved. `after` was computed from the
+     // pre-approval `before`, so writing it would silently discard anything that
+     // changed while the prompt was open -- and the operator approved a diff
+@@ -9418,7 +9505,8 @@ function applyLevels(
+   );
+   const extra = hits.length > 0 ? { levelled: hits } : {};
+   if (said.decision !== "allow" || hits.length === 0) {
+-    const family = familyOf(said.rule);
++    // The operator's explicit per-task ceiling is structural, regardless of the role level.
++    const family = said.rule === "write_allow" && said.pattern === "run:write_allow" ? null : familyOf(said.rule);
+     return { ...said, verdict, family, level: family ? governance.levels[family] : null, ...extra };
+   }
+   const first = hits[0]!;
+@@ -9523,6 +9611,12 @@ export async function executeTool(
+       : refused;
+   }
+ 
++  if (ctx.writeAllowRun !== undefined && !RUN_SCOPE_TOOLS.has(name)) {
++    return outcomeOf(scopedRefusal(name, "This tool cannot enforce the task's write scope."));
++  }
++  // No job handles from a scoped shell: later asynchronous control could outlive the task.
++  if (ctx.writeAllowRun !== undefined && ctx.jobs) ctx = { ...ctx, jobs: undefined };
++
+   // A call the endpoint never finished emitting. Named as such rather than
+   // dispatched with the arguments stripped: a truncated `read {"path": "src/ma`
+   // used to arrive as `read {}` and come back "read needs a `path`. Nothing was
+diff --git a/packages/gnomon-core/src/verify_run.ts b/packages/gnomon-core/src/verify_run.ts
+index 4b63c84..fe5c87a 100644
+--- a/packages/gnomon-core/src/verify_run.ts
++++ b/packages/gnomon-core/src/verify_run.ts
+@@ -110,7 +110,10 @@ export async function runVerifySetup(
+   opts: RunSetupOptions = {}
+ ): Promise<SetupResult | null> {
+   if (!verify.setup) return null;
+-  const key = `${ctx.root}\0${verify.setup}`;
++  // A refused scoped setup must not poison an unscoped run in this process;
++  // an earlier success must not mark a differently constrained setup as done.
++  const key = `${ctx.root}\0${verify.setup}` +
++    (ctx.writeAllowRun === undefined ? "" : `\0write_allow_run:${JSON.stringify(ctx.writeAllowRun)}`);
+   const seen = setupDone.get(key);
+   if (seen && !opts.force) return { ...seen, ran: false };
+ 
+diff --git a/packages/gnomon-core/src/verify_setup.test.ts b/packages/gnomon-core/src/verify_setup.test.ts
+index d39a8c0..2960a9c 100644
+--- a/packages/gnomon-core/src/verify_setup.test.ts
++++ b/packages/gnomon-core/src/verify_setup.test.ts
+@@ -281,6 +281,25 @@ describe("setup is safe against the model and the floor (#233 review)", () => {
+     }
+   });
+ 
++  it.each([false, true])("setup memoisation keeps scoped and unscoped results separate (scoped first: %s)", async (firstScoped) => {
++    resetVerifySetup();
++    let executions = 0;
++    async function setup(scoped: boolean) {
++      return runVerifySetup(
++        { command: "check", setup: "prepare" } as any,
++        { root: "/memoized-scope", ...(scoped ? { writeAllowRun: ["docs/**"] } : {}) } as any,
++        async (_command, ctx) => {
++          executions++;
++          const denied = ctx.writeAllowRun !== undefined;
++          return { code: denied ? 2 : 0, content: "", summary: denied ? "scoped setup refused" : "bash — exit 0" } as any;
++        }
++      );
++    }
++    for (const scoped of [firstScoped, !firstScoped]) expect(await setup(scoped)).toMatchObject({ ran: true, ok: !scoped });
++    for (const scoped of [firstScoped, !firstScoped]) expect(await setup(scoped)).toMatchObject({ ran: false, ok: !scoped });
++    expect(executions).toBe(2);
++  });
++
+   it("registry never opens a docker or os floor; it opens the host only", async () => {
+     expect(effectiveSetupNetwork("registry", { mode: "docker" })).toBe("none");
+     expect(effectiveSetupNetwork("registry", { mode: "os" })).toBe("none");
