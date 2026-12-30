@@ -26,6 +26,8 @@
 
 ## [Unreleased]
 
+- Prevent proposal ID collisions from replacing existing proposal records; reserve distinct improve IDs and retry generated-ID conflicts without changing memory provenance or the v1 ID shape.
+
 ## [0.6.24] — 2026-12-30
 
 Deterministic T0 log-extractor upgrade, cross-protocol escalation handover, session audit seal hardening, RFC 3161 DER leading-zero nonce normalization, authenticated session release, GBS v0.3 live-audited community benchmark suites, and 365° multi-machine verification & site updates (PRs #428–#431).
